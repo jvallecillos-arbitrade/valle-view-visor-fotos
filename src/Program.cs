@@ -1,0 +1,217 @@
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Windows.Forms;
+
+[assembly: AssemblyTitle("Visor de Fotos")]
+[assembly: AssemblyProduct("Visor de Fotos")]
+[assembly: AssemblyDescription("Ver, anotar e imprimir fotos")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+
+namespace VisorFotos
+{
+    static class Program
+    {
+        public static Icon AppIcon;
+
+        [STAThread]
+        static void Main(string[] args)
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Theme.Init();
+            Settings.Load();
+            try
+            {
+                using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("VisorFotos.app.ico"))
+                    if (s != null) AppIcon = new Icon(s);
+            }
+            catch { }
+
+            bool print = args.Any(a => a.Equals("/print", StringComparison.OrdinalIgnoreCase));
+            if (args.Any(a => a.Equals("/install", StringComparison.OrdinalIgnoreCase)))
+            {
+                Installer.Install();
+                return;
+            }
+            if (args.Any(a => a.Equals("/uninstall", StringComparison.OrdinalIgnoreCase)))
+            {
+                var r = MessageBox.Show("¿Desinstalar " + Installer.AppName + " de este equipo?\nTus fotos no se tocan.", Installer.AppName,
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (r == DialogResult.Yes)
+                {
+                    Installer.Uninstall();
+                    MessageBox.Show(Installer.AppName + " se ha desinstalado.", Installer.AppName);
+                }
+                return;
+            }
+
+            string file = args.FirstOrDefault(a => !a.StartsWith("/"));
+
+            string testDir = Environment.GetEnvironmentVariable("VISOR_TEST");
+            if (!string.IsNullOrEmpty(testDir)) { Tests.Run(testDir, file); return; }
+
+            if (!Installer.RunningInstalled)
+            {
+                bool installed = Installer.IsInstalled;
+                if (!installed && !Settings.GetBool("install.declined", false)) AskInstall(null, false);
+                else if (installed && !Installer.InstalledIsSameBuild) AskUpdate();
+            }
+
+            var form = new MainForm();
+            form.PrintOnStart = print;
+            if (file != null) form.OpenFile(file);
+            Application.Run(form);
+        }
+
+        public static void AskInstall(IWin32Window owner, bool fromMenu)
+        {
+            var r = MessageBox.Show(owner,
+                "¿Quieres instalar " + Installer.AppName + " en este equipo?\n\n" +
+                "• Aparecerá en el menú Inicio y en el escritorio.\n" +
+                "• Saldrá en «Abrir con» de tus fotos y en el menú «Imprimir con Visor de Fotos».\n" +
+                "• No necesita permisos de administrador y se puede desinstalar desde Configuración › Aplicaciones.",
+                Installer.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (r != DialogResult.Yes)
+            {
+                if (!fromMenu) { Settings.SetBool("install.declined", true); Settings.Save(); }
+                return;
+            }
+            try { Installer.Install(); }
+            catch (Exception ex)
+            {
+                MessageBox.Show(owner, "No se pudo instalar:\n" + ex.Message, Installer.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            var r2 = MessageBox.Show(owner,
+                "¡Instalado!\n\n¿Quieres que las fotos se abran siempre con " + Installer.AppName + "?\n" +
+                "Se abrirá la configuración de Windows: elige «" + Installer.AppName + "» para .jpg, .png y los demás formatos.",
+                Installer.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (r2 == DialogResult.Yes) Installer.OpenDefaultApps();
+        }
+
+        static void AskUpdate()
+        {
+            var r = MessageBox.Show("Ya tienes instalado " + Installer.AppName + ". ¿Quieres actualizarlo con esta versión?",
+                Installer.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (r != DialogResult.Yes) return;
+            try { Installer.Install(); MessageBox.Show("Actualizado.", Installer.AppName); }
+            catch (Exception ex) { MessageBox.Show("No se pudo actualizar (¿está abierto?):\n" + ex.Message, Installer.AppName); }
+        }
+    }
+
+    // Capturas automáticas para comprobar la interfaz sin intervención
+    static class Tests
+    {
+        static void Shot(Control c, string path)
+        {
+            using (var bmp = new Bitmap(c.Width, c.Height))
+            {
+                c.DrawToBitmap(bmp, new Rectangle(0, 0, c.Width, c.Height));
+                bmp.Save(path, ImageFormat.Png);
+            }
+        }
+
+        public static void Run(string dir, string file)
+        {
+            Directory.CreateDirectory(dir);
+            var form = new MainForm();
+            form.StartPosition = FormStartPosition.Manual;
+            form.Bounds = new Rectangle(40, 40, Theme.S(1280), Theme.S(800));
+            if (file != null) form.OpenFile(file);
+            var timer = new Timer { Interval = 900 };
+            int step = 0;
+            PrintForm pf = null;
+            timer.Tick += (s, e) =>
+            {
+                try
+                {
+                    step++;
+                    if (step == 1) { Shot(form, Path.Combine(dir, "1-main.png")); AddDemoAnnots(form.Canvas); }
+                    else if (step == 2)
+                    {
+                        Shot(form, Path.Combine(dir, "2-annots.png"));
+                        // girar, guardar y volver a abrir
+                        form.Canvas.Rotate(true);
+                        string saved = Path.Combine(dir, "guardada.jpg");
+                        using (var flat = Annot.Flatten(form.Canvas.Image, form.Canvas.Annots)) ImageIO.Save(flat, null, saved);
+                        var back = ImageIO.Load(saved);
+                        File.WriteAllText(Path.Combine(dir, "guardado.txt"), "girada+guardada: " + back.Bitmap.Width + "x" + back.Bitmap.Height);
+                        using (var sm = new Bitmap(back.Bitmap, back.Bitmap.Width / 6, back.Bitmap.Height / 6)) sm.Save(Path.Combine(dir, "guardada-mini.png"), ImageFormat.Png);
+                        back.Bitmap.Dispose();
+                        form.Canvas.Rotate(false);
+                        form.Canvas.ZoomAt(2f, new PointF(form.Canvas.Width / 2f, form.Canvas.Height / 2f));
+                    }
+                    else if (step == 3)
+                    {
+                        Shot(form, Path.Combine(dir, "3-zoom.png"));
+                        form.Canvas.Fit();
+                        pf = new PrintForm(form.Canvas.Image, form.Canvas.Annots, "prueba.jpg");
+                        pf.StartPosition = FormStartPosition.Manual;
+                        pf.Location = new Point(60, 60);
+                        pf.Show(form);
+                    }
+                    else if (step == 4)
+                    {
+                        Shot(pf, Path.Combine(dir, "4-print.png"));
+                        using (var p = pf.RenderPreviewPage(4f)) p.Save(Path.Combine(dir, "5-page.png"), ImageFormat.Png);
+                        pf.TestSetup(5, 0, 0, true); // 10x15 arriba a la izquierda con marcas
+                    }
+                    else if (step == 5)
+                    {
+                        Shot(pf, Path.Combine(dir, "6-print-10x15.png"));
+                        using (var p = pf.RenderPreviewPage(4f)) p.Save(Path.Combine(dir, "7-page-10x15.png"), ImageFormat.Png);
+                        if (Environment.GetEnvironmentVariable("VISOR_TEST_PDF") == "1")
+                        {
+                            pf.TestSetup(5, 2, 2, true); // abajo a la derecha
+                            pf.TestPrintPdf(Path.Combine(dir, "9-impresion.pdf"));
+                        }
+                        pf.Close();
+                        var cf = new CropForm(form.Canvas.Image, new Rectangle(0, 0, form.Canvas.Image.Width, form.Canvas.Image.Height), 1.5f);
+                        cf.StartPosition = FormStartPosition.Manual; cf.Location = new Point(80, 80);
+                        cf.Show(form);
+                        pfCrop = cf;
+                    }
+                    else if (step == 6)
+                    {
+                        Shot(pfCrop, Path.Combine(dir, "8-crop.png"));
+                        pfCrop.Close();
+                        form.Canvas.Dirty = false;
+                        timer.Stop();
+                        form.Close();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    File.WriteAllText(Path.Combine(dir, "error.txt"), ex.ToString());
+                    timer.Stop();
+                    form.Canvas.Dirty = false;
+                    form.Close();
+                }
+            };
+            form.Shown += (s, e) => timer.Start();
+            Application.Run(form);
+        }
+
+        static CropForm pfCrop;
+
+        static void AddDemoAnnots(ImageCanvas c)
+        {
+            if (c.Image == null) return;
+            float w = c.Image.Width, h = c.Image.Height, sw = Math.Max(w, h) / 250f;
+            var stroke = new StrokeAnnot { Color = Color.FromArgb(255, 214, 0), Highlighter = true, Width = sw * 5 };
+            for (int i = 0; i <= 20; i++) stroke.Points.Add(new PointF(w * 0.1f + i * w * 0.02f, h * 0.15f + (float)Math.Sin(i / 3.0) * h * 0.02f));
+            c.Annots.Add(stroke);
+            c.Annots.Add(new ShapeAnnot { Kind = Tool.Arrow, P1 = new PointF(w * 0.2f, h * 0.8f), P2 = new PointF(w * 0.45f, h * 0.55f), Color = Color.FromArgb(232, 17, 35), Width = sw });
+            c.Annots.Add(new ShapeAnnot { Kind = Tool.Rect, P1 = new PointF(w * 0.5f, h * 0.3f), P2 = new PointF(w * 0.8f, h * 0.6f), Color = Color.FromArgb(0, 120, 215), Width = sw });
+            c.Annots.Add(new ShapeAnnot { Kind = Tool.Ellipse, P1 = new PointF(w * 0.6f, h * 0.65f), P2 = new PointF(w * 0.9f, h * 0.9f), Color = Color.White, Width = sw });
+            c.Annots.Add(new TextAnnot { Pos = new PointF(w * 0.08f, h * 0.85f), Text = "¡Mira aquí!", Size = h / 14f, Color = Color.White, Width = 1 });
+            c.Dirty = true;
+            c.Invalidate();
+        }
+    }
+}
