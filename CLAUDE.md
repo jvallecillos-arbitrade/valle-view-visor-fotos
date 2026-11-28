@@ -1,4 +1,4 @@
-# Visor de Fotos
+# ValleView
 
 App de escritorio para Windows (WinForms, C#) para ver fotos, anotarlas e imprimirlas con recorte, tamaño exacto y posición en el papel. Interfaz en español.
 
@@ -8,17 +8,19 @@ App de escritorio para Windows (WinForms, C#) para ver fotos, anotarlas e imprim
 build.cmd
 ```
 
-Usa el compilador `csc.exe` de .NET Framework 4.x que trae Windows (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319`). No hace falta instalar ningún SDK. Genera `bin\VisorFotos.exe` (un único archivo) y, si falta, crea `app.ico` con `tools\MakeIcon.cs`.
+Usa el compilador `csc.exe` de .NET Framework 4.x que trae Windows (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319`). No hace falta instalar ningún SDK. Genera `bin\ValleView.exe` (un único archivo) y, si falta, crea `app.ico` con `tools\MakeIcon.cs`.
 
 **Importante:** ese compilador solo admite **C# 5**. No uses interpolación `$""`, `?.`, `nameof`, propiedades con `=>` ni inicializadores de propiedades automáticas.
 
 ## Instalar / actualizar en el equipo
 
 ```
-bin\VisorFotos.exe /install
+bin\ValleView.exe /install
 ```
 
-Instala solo para el usuario actual, sin permisos de administrador, en `%LOCALAPPDATA%\Programs\VisorFotos`. Crea accesos directos en el menú Inicio y el escritorio y registra la app en «Abrir con», en Aplicaciones predeterminadas y en el menú contextual («Imprimir con Visor de Fotos»), además de crear la entrada de desinstalación. La app instalada debe estar cerrada al actualizar. `/uninstall` la desinstala.
+Instala solo para el usuario actual, sin permisos de administrador, en `%LOCALAPPDATA%\Programs\ValleView`. Crea accesos directos en el menú Inicio y el escritorio y registra la app en «Abrir con», en Aplicaciones predeterminadas y en el menú contextual («Imprimir con ValleView»), además de crear la entrada de desinstalación. La app instalada debe estar cerrada al actualizar. `/uninstall` la desinstala.
+
+La app se llamaba antes «Visor de Fotos». Al instalar se retiran los accesos directos, el registro y la carpeta `Programs\VisorFotos` de esa versión. Se conserva a propósito el ProgId `VisorFotos.Imagen` para no perder la asociación si ya era el visor predeterminado, y el espacio de nombres del código sigue siendo `VisorFotos`.
 
 ## Probar sin intervención
 
@@ -36,7 +38,7 @@ Con la variable `VISOR_TEST=<carpeta>` la app abre la foto que reciba como argum
 - `src/ImageIO.cs`: carga con GDI+ y, como alternativa, WIC (WebP, HEIC…), orientación EXIF y guardado.
 - `src/Installer.cs`: registro en Windows.
 - `src/Theme.cs`: tema oscuro e iconos de la fuente Segoe Fluent Icons.
-- `src/Settings.cs`: preferencias guardadas en `%APPDATA%\VisorFotos\config.txt`.
+- `src/Settings.cs`: preferencias guardadas en `%APPDATA%\ValleView\config.txt` (si no existe, lee el de `%APPDATA%\VisorFotos`).
 
 ## Notas
 

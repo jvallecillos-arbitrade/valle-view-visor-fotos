@@ -12,20 +12,27 @@ namespace VisorFotos
 {
     static class Installer
     {
-        public const string AppName = "Visor de Fotos";
+        public const string AppName = "ValleView";
+        const string Id = "ValleView";
+        // Se mantiene el ProgId del nombre anterior para no perder la asociación si ya era el visor predeterminado
         const string ProgId = "VisorFotos.Imagen";
-        const string ExeName = "VisorFotos.exe";
-        const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\VisorFotos";
-        const string CapKey = @"Software\VisorFotos\Capabilities";
+        const string ExeName = "ValleView.exe";
+        const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Id;
+        const string CapKey = @"Software\" + Id + @"\Capabilities";
+        const string PrintVerb = Id + "Imprimir";
 
-        public static string InstallDir
-        {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "VisorFotos"); }
-        }
+        // Instalación anterior, cuando la app se llamaba «Visor de Fotos»
+        const string OldName = "Visor de Fotos", OldId = "VisorFotos", OldExe = "VisorFotos.exe";
+
+        static string ProgramsDir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs"); } }
+        public static string InstallDir { get { return Path.Combine(ProgramsDir, Id); } }
+        static string OldInstallDir { get { return Path.Combine(ProgramsDir, OldId); } }
         public static string InstalledExe { get { return Path.Combine(InstallDir, ExeName); } }
 
-        static string StartMenuLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), AppName + ".lnk"); } }
-        static string DesktopLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), AppName + ".lnk"); } }
+        static string StartMenuLinkFor(string name) { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), name + ".lnk"); }
+        static string DesktopLinkFor(string name) { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), name + ".lnk"); }
+        static string StartMenuLink { get { return StartMenuLinkFor(AppName); } }
+        static string DesktopLink { get { return DesktopLinkFor(AppName); } }
 
         public static bool IsInstalled
         {
@@ -90,7 +97,7 @@ namespace VisorFotos
                     using (var k = cls.CreateSubKey(ext + @"\OpenWithProgids"))
                         k.SetValue(ProgId, new byte[0], RegistryValueKind.None);
 
-                using (var k = cls.CreateSubKey(@"SystemFileAssociations\image\shell\VisorFotosImprimir"))
+                using (var k = cls.CreateSubKey(@"SystemFileAssociations\image\shell\" + PrintVerb))
                 {
                     k.SetValue("", "Imprimir con " + AppName);
                     k.SetValue("Icon", icon);
@@ -107,7 +114,7 @@ namespace VisorFotos
                     foreach (var ext in ImageIO.Extensions) fa.SetValue(ext, ProgId);
             }
             using (var k = Registry.CurrentUser.CreateSubKey(@"Software\RegisteredApplications"))
-                k.SetValue("VisorFotos", CapKey);
+                k.SetValue(Id, CapKey);
 
             using (var k = Registry.CurrentUser.CreateSubKey(UninstallKey))
             {
@@ -125,35 +132,60 @@ namespace VisorFotos
 
             CreateShortcut(StartMenuLink, exe);
             CreateShortcut(DesktopLink, exe);
+            RemoveOldInstall();
             SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        // Quita los accesos directos, el registro y la carpeta de la versión llamada «Visor de Fotos»
+        static void RemoveOldInstall()
+        {
+            RemoveRegistration(OldName, OldId, OldExe, false);
+            if (Directory.Exists(OldInstallDir))
+            {
+                try { Directory.Delete(OldInstallDir, true); }
+                catch { DeleteFolderLater(OldInstallDir); }
+            }
+        }
+
+        static void RemoveRegistration(string name, string id, string exeName, bool progId)
+        {
+            try { File.Delete(StartMenuLinkFor(name)); } catch { }
+            try { File.Delete(DesktopLinkFor(name)); } catch { }
+            var cu = Registry.CurrentUser;
+            try { cu.DeleteSubKeyTree(@"Software\Classes\Applications\" + exeName, false); } catch { }
+            try { cu.DeleteSubKeyTree(@"Software\Classes\SystemFileAssociations\image\shell\" + id + "Imprimir", false); } catch { }
+            if (progId)
+            {
+                try { cu.DeleteSubKeyTree(@"Software\Classes\" + ProgId, false); } catch { }
+                foreach (var ext in ImageIO.Extensions)
+                {
+                    try
+                    {
+                        using (var k = cu.OpenSubKey(@"Software\Classes\" + ext + @"\OpenWithProgids", true))
+                            if (k != null) k.DeleteValue(ProgId, false);
+                    }
+                    catch { }
+                }
+            }
+            try { cu.DeleteSubKeyTree(@"Software\" + id, false); } catch { }
+            try { using (var k = cu.OpenSubKey(@"Software\RegisteredApplications", true)) if (k != null) k.DeleteValue(id, false); } catch { }
+            try { cu.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + id, false); } catch { }
         }
 
         public static void Uninstall()
         {
-            try { File.Delete(StartMenuLink); } catch { }
-            try { File.Delete(DesktopLink); } catch { }
-            var cu = Registry.CurrentUser;
-            try { cu.DeleteSubKeyTree(@"Software\Classes\" + ProgId, false); } catch { }
-            try { cu.DeleteSubKeyTree(@"Software\Classes\Applications\" + ExeName, false); } catch { }
-            try { cu.DeleteSubKeyTree(@"Software\Classes\SystemFileAssociations\image\shell\VisorFotosImprimir", false); } catch { }
-            foreach (var ext in ImageIO.Extensions)
-            {
-                try
-                {
-                    using (var k = cu.OpenSubKey(@"Software\Classes\" + ext + @"\OpenWithProgids", true))
-                        if (k != null) k.DeleteValue(ProgId, false);
-                }
-                catch { }
-            }
-            try { cu.DeleteSubKeyTree(@"Software\VisorFotos", false); } catch { }
-            try { using (var k = cu.OpenSubKey(@"Software\RegisteredApplications", true)) if (k != null) k.DeleteValue("VisorFotos", false); } catch { }
-            try { cu.DeleteSubKeyTree(UninstallKey, false); } catch { }
+            RemoveRegistration(AppName, Id, ExeName, true);
+            RemoveOldInstall();
             SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
+            DeleteFolderLater(InstallDir);
+        }
 
-            // borrar la carpeta cuando este proceso haya terminado
+        // borrar la carpeta cuando este proceso haya terminado
+        static void DeleteFolderLater(string dir)
+        {
             try
             {
-                var psi = new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 3 > nul & rmdir /s /q \"" + InstallDir + "\"");
+                var psi = new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 3 > nul & rmdir /s /q \"" + dir + "\"");
                 psi.CreateNoWindow = true; psi.UseShellExecute = false; psi.WindowStyle = ProcessWindowStyle.Hidden;
                 Process.Start(psi);
             }
@@ -162,7 +194,7 @@ namespace VisorFotos
 
         public static void OpenDefaultApps()
         {
-            try { Process.Start("ms-settings:defaultapps?registeredAppUser=VisorFotos"); }
+            try { Process.Start("ms-settings:defaultapps?registeredAppUser=" + Id); }
             catch { try { Process.Start("ms-settings:defaultapps"); } catch { } }
         }
 

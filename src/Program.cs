@@ -6,8 +6,8 @@ using System.Linq;
 using System.Reflection;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("Visor de Fotos")]
-[assembly: AssemblyProduct("Visor de Fotos")]
+[assembly: AssemblyTitle("ValleView")]
+[assembly: AssemblyProduct("ValleView")]
 [assembly: AssemblyDescription("Ver, anotar e imprimir fotos")]
 [assembly: AssemblyVersion("1.0.0.0")]
 [assembly: AssemblyFileVersion("1.0.0.0")]
@@ -73,7 +73,7 @@ namespace VisorFotos
             var r = MessageBox.Show(owner,
                 "¿Quieres instalar " + Installer.AppName + " en este equipo?\n\n" +
                 "• Aparecerá en el menú Inicio y en el escritorio.\n" +
-                "• Saldrá en «Abrir con» de tus fotos y en el menú «Imprimir con Visor de Fotos».\n" +
+                "• Saldrá en «Abrir con» de tus fotos y en el menú «Imprimir con " + Installer.AppName + "».\n" +
                 "• No necesita permisos de administrador y se puede desinstalar desde Configuración › Aplicaciones.",
                 Installer.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (r != DialogResult.Yes)

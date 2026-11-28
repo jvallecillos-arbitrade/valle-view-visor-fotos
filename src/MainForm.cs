@@ -72,7 +72,7 @@ namespace VisorFotos
 
         public MainForm()
         {
-            Text = "Visor de Fotos";
+            Text = Installer.AppName;
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
             Font = Theme.UI;
@@ -761,7 +761,7 @@ namespace VisorFotos
         void UpdateTitle()
         {
             string name = CurrentPath != null ? Path.GetFileName(CurrentPath) : null;
-            Text = (Canvas.Dirty ? "● " : "") + (name != null ? name + " — " : "") + "Visor de Fotos";
+            Text = (Canvas.Dirty ? "● " : "") + (name != null ? name + " — " : "") + Installer.AppName;
         }
 
         void UpdateStatus()
@@ -859,7 +859,7 @@ namespace VisorFotos
             if (Directory.Exists(path))
             {
                 var imgs = ImageIO.SiblingImages(Path.Combine(path, "x"));
-                if (imgs.Count == 0) { MessageBox.Show(this, "No hay fotos en esa carpeta.", "Visor de Fotos"); return; }
+                if (imgs.Count == 0) { MessageBox.Show(this, "No hay fotos en esa carpeta.", Installer.AppName); return; }
                 path = imgs[0];
             }
             files = ImageIO.SiblingImages(path);
@@ -949,7 +949,7 @@ namespace VisorFotos
             Canvas.CommitText();
             if (!Canvas.Dirty || Canvas.Image == null) return true;
             var r = MessageBox.Show(this, "Hay cambios sin guardar en «" + Path.GetFileName(CurrentPath) + "».\n¿Quieres guardarlos?",
-                "Visor de Fotos", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                Installer.AppName, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
             if (r == DialogResult.Cancel) return false;
             if (r == DialogResult.No) return true;
             return SaveCurrent(false);
@@ -1012,7 +1012,7 @@ namespace VisorFotos
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "No se pudo guardar:\n" + ex.Message, "Visor de Fotos", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, "No se pudo guardar:\n" + ex.Message, Installer.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return false;
             }
             finally { Cursor = Cursors.Default; }
@@ -1067,7 +1067,7 @@ namespace VisorFotos
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "No se pudo mover a la papelera:\n" + ex.Message, "Visor de Fotos");
+                MessageBox.Show(this, "No se pudo mover a la papelera:\n" + ex.Message, Installer.AppName);
             }
         }
 

@@ -10,6 +10,11 @@ namespace VisorFotos
         static readonly Dictionary<string, string> values = new Dictionary<string, string>();
         static string FilePath
         {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ValleView", "config.txt"); }
+        }
+        // Preferencias de cuando la app se llamaba «Visor de Fotos»
+        static string OldFilePath
+        {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VisorFotos", "config.txt"); }
         }
 
@@ -17,8 +22,9 @@ namespace VisorFotos
         {
             try
             {
-                if (!File.Exists(FilePath)) return;
-                foreach (var line in File.ReadAllLines(FilePath))
+                string path = File.Exists(FilePath) ? FilePath : OldFilePath;
+                if (!File.Exists(path)) return;
+                foreach (var line in File.ReadAllLines(path))
                 {
                     int i = line.IndexOf('=');
                     if (i > 0) values[line.Substring(0, i)] = line.Substring(i + 1);

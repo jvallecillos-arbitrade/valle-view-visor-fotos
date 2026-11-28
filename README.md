@@ -1,4 +1,4 @@
-# Visor de Fotos
+# ValleView
 
 Visor de fotos para Windows: ver, anotar e imprimir con recorte, tamaño exacto en cm y posición en el papel.
 
@@ -6,9 +6,9 @@ Visor de fotos para Windows: ver, anotar e imprimir con recorte, tamaño exacto 
 
 1. Descarga el repositorio (botón **Code → Download ZIP**) y descomprímelo.
 2. Haz doble clic en `build.cmd`. Compila la app con lo que ya trae Windows.
-3. Abre `bin\VisorFotos.exe` y responde **Sí** cuando pregunte si quieres instalarla.
+3. Abre `bin\ValleView.exe` y responde **Sí** cuando pregunte si quieres instalarla.
 
-Para que las fotos se abran siempre con ella: clic derecho en una foto → **Abrir con** → **Elegir otra aplicación** → **Visor de Fotos** → **Siempre**.
+Para que las fotos se abran siempre con ella: clic derecho en una foto → **Abrir con** → **Elegir otra aplicación** → **ValleView** → **Siempre**.
 
 ## Funciones
 
