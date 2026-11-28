@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -9,17 +10,23 @@ namespace VisorFotos
 {
     static class Theme
     {
-        public static readonly Color Bg = Color.FromArgb(28, 28, 28);
-        public static readonly Color Panel = Color.FromArgb(40, 40, 40);
-        public static readonly Color Panel2 = Color.FromArgb(50, 50, 50);
-        public static readonly Color Input = Color.FromArgb(56, 56, 56);
-        public static readonly Color Border = Color.FromArgb(72, 72, 72);
-        public static readonly Color Text = Color.FromArgb(238, 238, 238);
-        public static readonly Color TextDim = Color.FromArgb(160, 160, 160);
+        // Paleta «Grafito»: grises con un leve tono azulado
+        public static readonly Color Bg = Color.FromArgb(27, 29, 33);
+        public static readonly Color Panel = Color.FromArgb(37, 40, 45);
+        public static readonly Color Panel2 = Color.FromArgb(46, 50, 56);
+        public static readonly Color Input = Color.FromArgb(52, 56, 63);
+        public static readonly Color Border = Color.FromArgb(62, 67, 75);
+        public static readonly Color Line = Color.FromArgb(44, 48, 54);
+        public static readonly Color CanvasBg = Color.FromArgb(20, 22, 25);
+        public static readonly Color Text = Color.FromArgb(230, 232, 235);
+        public static readonly Color TextDim = Color.FromArgb(154, 161, 171);
         public static readonly Color Accent = Color.FromArgb(76, 194, 255);
         public static readonly Color AccentDark = Color.FromArgb(0, 103, 192);
-        public static readonly Color Hover = Color.FromArgb(62, 62, 62);
-        public static readonly Color Pressed = Color.FromArgb(78, 78, 78);
+        public static readonly Color OnAccent = Color.FromArgb(10, 26, 36);
+        public static readonly Color FileGroup = Color.FromArgb(22, 52, 74);
+        public static readonly Color FileGroupBorder = Color.FromArgb(38, 92, 130);
+        public static readonly Color Hover = Color.FromArgb(58, 63, 70);
+        public static readonly Color Pressed = Color.FromArgb(72, 78, 87);
         public static readonly Color Warn = Color.FromArgb(255, 185, 70);
 
         public static float Scale = 1f;
@@ -180,9 +187,11 @@ namespace VisorFotos
 
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
-            e.TextColor = e.Item.Enabled ? Theme.Text : Color.FromArgb(105, 105, 105);
+            e.TextColor = !e.Item.Enabled ? Color.FromArgb(105, 105, 105) : IsPrimary(e.Item) ? Theme.OnAccent : Theme.Text;
             base.OnRenderItemText(e);
         }
+
+        public static bool IsPrimary(ToolStripItem item) { return (item.Tag as string) == "primary"; }
 
         protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
         {
@@ -194,6 +203,15 @@ namespace VisorFotos
         {
             if (!item.Enabled) return;
             Color c = Color.Empty;
+            if (IsPrimary(item))
+            {
+                c = item.Pressed ? Color.FromArgb(60, 160, 220) : item.Selected ? Color.FromArgb(125, 212, 255) : Theme.Accent;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var pp = Theme.RoundRect(new RectangleF(1, 1, item.Width - 2, item.Height - 2), Theme.SF(5)))
+                using (var bb = new SolidBrush(c)) g.FillPath(bb, pp);
+                g.SmoothingMode = SmoothingMode.None;
+                return;
+            }
             if (item.Pressed) c = Theme.Pressed;
             else if (isChecked) c = Color.FromArgb(0, 84, 150);
             else if (item.Selected) c = Theme.Hover;
@@ -240,6 +258,70 @@ namespace VisorFotos
                     e.Graphics.DrawLine(p, r.Left + Theme.S(4), y, r.Right - Theme.S(4), y);
                 }
             }
+        }
+    }
+
+    // Barra con los botones agrupados en bloques redondeados (los separadores marcan los grupos).
+    // El grupo que contiene un elemento con Tag "file" o "primary" se destaca.
+    class GroupRenderer : DarkRenderer
+    {
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        {
+            var g = e.Graphics;
+            using (var b = new SolidBrush(e.ToolStrip.BackColor)) g.FillRectangle(b, e.AffectedBounds);
+            var groups = new List<List<ToolStripItem>>();
+            var cur = new List<ToolStripItem>();
+            foreach (ToolStripItem it in e.ToolStrip.Items)
+            {
+                if (!it.Visible || it.Placement != ToolStripItemPlacement.Main) continue;
+                string tag = it.Tag as string;
+                if (cur.Count > 0 && cur[0].Alignment != it.Alignment) { groups.Add(cur); cur = new List<ToolStripItem>(); }
+                if (it is ToolStripSeparator || tag == "nogroup")
+                {
+                    if (cur.Count > 0) groups.Add(cur);
+                    cur = new List<ToolStripItem>();
+                    continue;
+                }
+                cur.Add(it);
+            }
+            if (cur.Count > 0) groups.Add(cur);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            foreach (var grp in groups)
+            {
+                Rectangle u = grp[0].Bounds;
+                bool file = false;
+                foreach (var it in grp)
+                {
+                    u = Rectangle.Union(u, it.Bounds);
+                    string tag = it.Tag as string;
+                    if (tag == "file" || tag == "primary") file = true;
+                }
+                var r = new RectangleF(u.X - Theme.SF(3), u.Y - Theme.SF(3), u.Width + Theme.SF(6), u.Height + Theme.SF(6));
+                using (var path = Theme.RoundRect(r, Theme.SF(8)))
+                {
+                    using (var b = new SolidBrush(file ? Theme.FileGroup : Theme.Panel)) g.FillPath(b, path);
+                    if (file) using (var p = new Pen(Theme.FileGroupBorder)) g.DrawPath(p, path);
+                }
+            }
+            g.SmoothingMode = SmoothingMode.None;
+            using (var p = new Pen(Theme.Line))
+            {
+                var ts = e.ToolStrip;
+                if (ts.LayoutStyle == ToolStripLayoutStyle.VerticalStackWithOverflow) g.DrawLine(p, ts.Width - 1, 0, ts.Width - 1, ts.Height);
+                else g.DrawLine(p, 0, ts.Height - 1, ts.Width, ts.Height - 1);
+            }
+        }
+
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e) { }
+    }
+
+    // Barra de estado con una línea fina arriba
+    class StatusRenderer : DarkRenderer
+    {
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        {
+            using (var b = new SolidBrush(e.ToolStrip.BackColor)) e.Graphics.FillRectangle(b, e.AffectedBounds);
+            using (var p = new Pen(Theme.Line)) e.Graphics.DrawLine(p, 0, 0, e.ToolStrip.Width, 0);
         }
     }
 }

@@ -26,8 +26,10 @@ Con la variable `VISOR_TEST=<carpeta>` la app abre la foto que reciba como argum
 
 ## Estructura
 
-- `src/MainForm.cs`: ventana principal, barra de herramientas, navegación entre fotos de la carpeta (con precarga), guardar y atajos de teclado.
+- `src/MainForm.cs`: ventana principal, barra de herramientas, navegación entre fotos de la carpeta (con precarga), guardar y atajos de teclado. Tres vistas (`ViewMode`): básica (barra agrupada, estilo «Grafito»), estudio (columna de herramientas, panel derecho y miniaturas) e inmersiva (barras flotantes que se ocultan solas; también se usa en pantalla completa). La app siempre abre en la vista guardada en `view.start` (por defecto, básica); se cambia en ⋯ › Configuración.
 - `src/ImageCanvas.cs`: lienzo con zoom y desplazamiento, herramientas de anotación, deshacer y rehacer, giro.
+- `src/Overlay.cs`: botones y barras dibujados sobre la foto (flechas y barras de la vista inmersiva).
+- `src/StudioPanels.cs`: panel derecho y tira de miniaturas de la vista estudio. Las miniaturas salen de Windows (IShellItemImageFactory) en un hilo aparte.
 - `src/Annotations.cs`: tipos de anotación. Sus coordenadas están en píxeles de la imagen.
 - `src/PrintForm.cs`: diálogo de impresión y `PagePreview`. Trabaja en milímetros. Al imprimir se resta el desplazamiento físico de la impresora (GetDeviceCaps PHYSICALOFFSET) para que la posición sea exacta desde el borde del papel.
 - `src/CropForm.cs`: recorte con proporciones fijas.

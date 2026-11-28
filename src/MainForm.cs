@@ -3,26 +3,43 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace VisorFotos
 {
+    enum ViewMode { Basic, Studio, Immersive }
+
     class MainForm : Form
     {
         public readonly ImageCanvas Canvas = new ImageCanvas();
         readonly ToolStrip bar = new ToolStrip();
+        readonly ToolStrip rail = new ToolStrip();
         readonly StatusStrip status = new StatusStrip();
+        readonly StudioSide side = new StudioSide();
+        readonly Filmstrip film = new Filmstrip();
         readonly ToolStripStatusLabel lblFile = new ToolStripStatusLabel();
         readonly ToolStripStatusLabel lblDims = new ToolStripStatusLabel();
         readonly ToolStripStatusLabel lblSize = new ToolStripStatusLabel();
         readonly ToolStripStatusLabel lblIndex = new ToolStripStatusLabel();
         readonly ToolStripStatusLabel lblZoom = new ToolStripStatusLabel();
-        readonly Dictionary<Tool, ToolStripButton> toolButtons = new Dictionary<Tool, ToolStripButton>();
-        ToolStripDropDownButton colorBtn, widthBtn;
+        readonly ToolStripLabel lblZoomBar = new ToolStripLabel();
+        readonly Dictionary<Tool, List<ToolStripButton>> toolButtons = new Dictionary<Tool, List<ToolStripButton>>();
+        readonly Dictionary<ViewMode, ToolStripButton> viewButtons = new Dictionary<ViewMode, ToolStripButton>();
+        readonly Dictionary<string, ToolStripMenuItem> startViewItems = new Dictionary<string, ToolStripMenuItem>();
+        readonly List<ToolStripItem> basicOnly = new List<ToolStripItem>();
+        readonly List<ToolStripItem> studioOnly = new List<ToolStripItem>();
+        readonly ContextMenuStrip widthMenu = new ContextMenuStrip();
+        ToolStripDropDownButton colorBtn, widthBtn, menu;
         ToolStripButton undoBtn, redoBtn, saveBtn, prevBtn, nextBtn;
+        OverlayBar navL, navR;
+
+        ViewMode view = ViewMode.Basic;
+        bool annotateOpen;
 
         List<string> files = new List<string>();
         int index = -1;
@@ -39,6 +56,19 @@ namespace VisorFotos
             Color.White, Color.Black
         };
         static readonly string[] PaletteNames = { "Rojo", "Naranja", "Amarillo", "Verde", "Azul", "Morado", "Blanco", "Negro" };
+        static readonly Color[] StudioColors = {
+            Color.FromArgb(232, 17, 35), Color.FromArgb(255, 140, 0), Color.FromArgb(255, 214, 0),
+            Color.FromArgb(16, 180, 80), Color.FromArgb(0, 120, 215), Color.FromArgb(136, 23, 152),
+            Color.FromArgb(244, 114, 182), Color.FromArgb(34, 211, 238), Color.FromArgb(132, 204, 22),
+            Color.White, Color.Black
+        };
+        static readonly float[] Widths = { 1, 2, 3, 4, 6, 8, 12, 16 };
+
+        // Glifos de Segoe Fluent Icons / MDL2
+        const string GOpen = "", GSave = "", GPrint = "", GPrev = "", GNext = "";
+        const string GZoomOut = "", GZoomIn = "", GFit = "", GRotate = "", GPan = "";
+        const string GPen = "", GHighlighter = "", GText = "", GEraser = "";
+        const string GUndo = "", GRedo = "", GMore = "";
 
         public MainForm()
         {
@@ -60,16 +90,25 @@ namespace VisorFotos
             Canvas.AnnotsChanged += (s, e) => { UpdateTitle(); UpdateUndo(); };
 
             BuildToolbar();
+            BuildRail();
             BuildStatus();
+            BuildStudio();
+            BuildOverlays();
 
+            // El orden importa: lo último que se añade se acopla primero (más al borde)
             Controls.Add(Canvas);
-            Controls.Add(bar);
+            Controls.Add(rail);
+            Controls.Add(side);
+            Controls.Add(film);
             Controls.Add(status);
+            Controls.Add(bar);
 
             DragEnter += OnDragEnter; DragDrop += OnDragDrop;
             Canvas.DragEnter += OnDragEnter; Canvas.DragDrop += OnDragDrop;
 
             RestoreBounds_();
+            view = ParseView(Settings.Get("view.start", "basic"));
+            ApplyView();
             UpdateTitle(); UpdateStatus(); UpdateUndo();
         }
 
@@ -100,10 +139,106 @@ namespace VisorFotos
             if (Settings.GetBool("win.max", false)) WindowState = FormWindowState.Maximized;
         }
 
+        // ---------------- vistas ----------------
+        static ViewMode ParseView(string s)
+        {
+            if (s == "studio") return ViewMode.Studio;
+            if (s == "immersive") return ViewMode.Immersive;
+            return ViewMode.Basic;
+        }
+
+        static string ViewKey(ViewMode m)
+        {
+            return m == ViewMode.Studio ? "studio" : m == ViewMode.Immersive ? "immersive" : "basic";
+        }
+
+        bool Immersive { get { return view == ViewMode.Immersive || fullscreen; } }
+
+        public ViewMode View { get { return view; } }
+
+        public void SetView(ViewMode m)
+        {
+            if (fullscreen && m != ViewMode.Immersive) ToggleFullscreen();
+            view = m;
+            ApplyView();
+            Canvas.Focus();
+        }
+
+        void ApplyView()
+        {
+            bool imm = Immersive;
+            bool studio = view == ViewMode.Studio && !fullscreen;
+            bool basic = view == ViewMode.Basic && !fullscreen;
+            SuspendLayout();
+            bar.Visible = !imm;
+            foreach (var it in basicOnly) it.Visible = view == ViewMode.Basic;
+            foreach (var it in studioOnly) it.Visible = view == ViewMode.Studio;
+            rail.Visible = studio;
+            side.Visible = studio;
+            film.Visible = studio;
+            status.Visible = basic;
+            foreach (var kv in viewButtons) kv.Value.Checked = kv.Key == view;
+            Canvas.BackColor = imm ? Color.Black : Theme.CanvasBg;
+            Canvas.FitMargin = imm ? 0 : Theme.S(studio ? 18 : 22);
+            Canvas.PhotoShadow = !imm;
+            Canvas.AutoHideOverlays = imm;
+            navL.HoverOnly = navR.HoverOnly = !imm;
+            navL.Margin = navR.Margin = Theme.S(imm ? 18 : 14);
+            if (imm) annotateOpen = Canvas.Tool != Tool.Pan;
+            ResumeLayout(true);
+            if (studio) { UpdateFilm(); UpdateInfo(); }
+            if (Canvas.FitMode) Canvas.Fit();
+            Canvas.ShowOverlaysNow();
+            Canvas.Invalidate();
+        }
+
+        static Bitmap ViewIcon(ViewMode m, Color c)
+        {
+            int px = Theme.S(20);
+            var bmp = new Bitmap(px, px);
+            using (var g = Graphics.FromImage(bmp))
+            using (var pen = new Pen(c, Math.Max(1.3f, px / 14f)))
+            using (var br = new SolidBrush(c))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                float l = px * 0.12f, t = px * 0.2f, r = px * 0.88f, b = px * 0.8f;
+                using (var path = Theme.RoundRect(new RectangleF(l, t, r - l, b - t), px * 0.08f)) g.DrawPath(pen, path);
+                switch (m)
+                {
+                    case ViewMode.Basic:
+                        g.FillRectangle(br, l, t, r - l, px * 0.14f);
+                        break;
+                    case ViewMode.Studio:
+                        g.DrawLine(pen, l + px * 0.2f, t, l + px * 0.2f, b - px * 0.16f);
+                        g.DrawLine(pen, r - px * 0.22f, t, r - px * 0.22f, b - px * 0.16f);
+                        g.DrawLine(pen, l, b - px * 0.16f, r, b - px * 0.16f);
+                        break;
+                    default:
+                        using (var path = Theme.RoundRect(new RectangleF(px * 0.32f, b - px * 0.2f, px * 0.36f, px * 0.1f), px * 0.05f)) g.FillPath(br, path);
+                        break;
+                }
+            }
+            return bmp;
+        }
+
+        static string ViewName(ViewMode m)
+        {
+            return m == ViewMode.Studio ? "Vista estudio (Ctrl+2)" : m == ViewMode.Immersive ? "Vista inmersiva (Ctrl+3)" : "Vista básica (Ctrl+1)";
+        }
+
         // ---------------- barra de herramientas ----------------
+        static Bitmap G(string glyph) { return Theme.Glyph(glyph, Theme.S(20), Theme.Text); }
+
+        static Bitmap RotLeftIcon(Color c)
+        {
+            var b = Theme.Glyph(GRotate, Theme.S(20), c);
+            b.RotateFlip(RotateFlipType.RotateNoneFlipX);
+            return b;
+        }
+
         ToolStripButton Btn(string glyph, string tip, EventHandler click)
         {
-            return Btn(Theme.Glyph(glyph, Theme.S(20), Theme.Text), tip, click);
+            return Btn(G(glyph), tip, click);
         }
 
         ToolStripButton Btn(Image img, string tip, EventHandler click)
@@ -113,18 +248,39 @@ namespace VisorFotos
             b.DisplayStyle = ToolStripItemDisplayStyle.Image;
             b.ToolTipText = tip;
             b.AutoSize = false;
-            b.Size = new Size(Theme.S(38), Theme.S(36));
+            b.Size = new Size(Theme.S(34), Theme.S(36));
             b.Margin = new Padding(Theme.S(1), Theme.S(2), Theme.S(1), Theme.S(2));
             if (click != null) b.Click += click;
             return b;
         }
 
-        static Bitmap ShapeIcon(Tool t)
+        ToolStripButton TextBtn(Image img, string text, string tip, EventHandler click)
+        {
+            var b = Btn(img, tip, click);
+            b.DisplayStyle = ToolStripItemDisplayStyle.ImageAndText;
+            b.Text = text;
+            b.TextImageRelation = TextImageRelation.ImageBeforeText;
+            b.Font = Theme.UIBold;
+            b.Size = new Size(TextRenderer.MeasureText(text, Theme.UIBold).Width + Theme.S(38), Theme.S(36));
+            return b;
+        }
+
+        ToolStripSeparator Sep(bool basic)
+        {
+            var s = new ToolStripSeparator();
+            s.Margin = new Padding(Theme.S(4), 0, Theme.S(4), 0);
+            if (basic) basicOnly.Add(s);
+            return s;
+        }
+
+        void AddBasic(ToolStripItem it) { bar.Items.Add(it); basicOnly.Add(it); }
+
+        static Bitmap ShapeIcon(Tool t, Color c)
         {
             int px = Theme.S(20);
             var bmp = new Bitmap(px, px);
             using (var g = Graphics.FromImage(bmp))
-            using (var pen = new Pen(Theme.Text, Math.Max(1.5f, px / 12f)))
+            using (var pen = new Pen(c, Math.Max(1.5f, px / 12f)))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 pen.StartCap = pen.EndCap = LineCap.Round;
@@ -134,7 +290,7 @@ namespace VisorFotos
                     case Tool.Line: g.DrawLine(pen, m, e, e, m); break;
                     case Tool.Arrow:
                         g.DrawLine(pen, m, e, e - px * 0.08f, m + px * 0.08f);
-                        using (var b = new SolidBrush(Theme.Text))
+                        using (var b = new SolidBrush(c))
                             g.FillPolygon(b, new[] { new PointF(e + 1, m - 1), new PointF(e - px * 0.38f, m + px * 0.04f), new PointF(e - px * 0.04f, m + px * 0.38f) });
                         break;
                     case Tool.Rect: g.DrawRectangle(pen, m, m + px * 0.08f, e - m, e - m - px * 0.16f); break;
@@ -158,65 +314,109 @@ namespace VisorFotos
             return bmp;
         }
 
+        static readonly Tool[] AllTools = { Tool.Pan, Tool.Pen, Tool.Highlighter, Tool.Line, Tool.Arrow, Tool.Rect, Tool.Ellipse, Tool.Text, Tool.Eraser };
+
+        static string ToolGlyph(Tool t)
+        {
+            switch (t)
+            {
+                case Tool.Pan: return GPan;
+                case Tool.Pen: return GPen;
+                case Tool.Highlighter: return GHighlighter;
+                case Tool.Text: return GText;
+                case Tool.Eraser: return GEraser;
+            }
+            return null;
+        }
+
+        static string ToolTipFor(Tool t)
+        {
+            switch (t)
+            {
+                case Tool.Pan: return "Mover / ver (V)";
+                case Tool.Pen: return "Lápiz (P)";
+                case Tool.Highlighter: return "Resaltador (M)";
+                case Tool.Line: return "Línea (L) — Mayús para ángulos rectos";
+                case Tool.Arrow: return "Flecha (A)";
+                case Tool.Rect: return "Rectángulo (R) — Mayús para cuadrado";
+                case Tool.Ellipse: return "Elipse (E) — Mayús para círculo";
+                case Tool.Text: return "Texto (T) — Intro para terminar";
+                default: return "Borrador: clic sobre una anotación (B)";
+            }
+        }
+
+        static Image ToolIcon(Tool t, Color c)
+        {
+            string g = ToolGlyph(t);
+            return g != null ? (Image)Theme.Glyph(g, Theme.S(20), c) : ShapeIcon(t, c);
+        }
+
+        ToolStripButton ToolButton(Tool t)
+        {
+            var b = Btn(ToolIcon(t, Theme.Text), ToolTipFor(t), (s, e) => SelectTool(t));
+            List<ToolStripButton> list;
+            if (!toolButtons.TryGetValue(t, out list)) { list = new List<ToolStripButton>(); toolButtons[t] = list; }
+            list.Add(b);
+            return b;
+        }
+
         void BuildToolbar()
         {
-            bar.Renderer = new DarkRenderer();
+            bar.Renderer = new GroupRenderer();
             bar.GripStyle = ToolStripGripStyle.Hidden;
-            bar.BackColor = Theme.Panel;
+            bar.BackColor = Theme.Bg;
             bar.ForeColor = Theme.Text;
             bar.Font = Theme.UI;
             bar.ImageScalingSize = new Size(Theme.S(20), Theme.S(20));
-            bar.Padding = new Padding(Theme.S(6), Theme.S(3), Theme.S(6), Theme.S(3));
+            bar.Padding = new Padding(Theme.S(10), Theme.S(7), Theme.S(10), Theme.S(8));
             bar.Dock = DockStyle.Top;
             bar.CanOverflow = true;
 
-            bar.Items.Add(Btn("", "Abrir foto (Ctrl+O)", (s, e) => OpenDialog()));
-            saveBtn = Btn("", "Guardar (Ctrl+S)", (s, e) => SaveCurrent(false));
-            bar.Items.Add(saveBtn);
-            var print = Btn("", "Imprimir (Ctrl+P)", (s, e) => ShowPrint());
-            print.DisplayStyle = ToolStripItemDisplayStyle.ImageAndText;
-            print.Text = "Imprimir";
-            print.AutoSize = true;
-            print.Padding = new Padding(Theme.S(4), 0, Theme.S(6), 0);
-            bar.Items.Add(print);
-            bar.Items.Add(new ToolStripSeparator());
+            // Archivo: el bloque destacado
+            var open = TextBtn(G(GOpen), "Abrir", "Abrir foto (Ctrl+O)", (s, e) => OpenDialog());
+            open.Tag = "file";
+            saveBtn = TextBtn(G(GSave), "Guardar", "Guardar (Ctrl+S)", (s, e) => SaveCurrent(false));
+            saveBtn.Tag = "file";
+            var print = TextBtn(Theme.Glyph(GPrint, Theme.S(20), Theme.OnAccent), "Imprimir", "Imprimir (Ctrl+P)", (s, e) => ShowPrint());
+            print.Tag = "primary";
+            print.Margin = new Padding(Theme.S(4), Theme.S(2), Theme.S(1), Theme.S(2));
+            bar.Items.Add(open); bar.Items.Add(saveBtn); bar.Items.Add(print);
+            bar.Items.Add(Sep(false));
 
-            prevBtn = Btn("", "Foto anterior (←)", (s, e) => Navigate(-1));
-            nextBtn = Btn("", "Foto siguiente (→)", (s, e) => Navigate(1));
+            prevBtn = Btn(GPrev, "Foto anterior (←)", (s, e) => Navigate(-1));
+            nextBtn = Btn(GNext, "Foto siguiente (→)", (s, e) => Navigate(1));
             bar.Items.Add(prevBtn); bar.Items.Add(nextBtn);
-            bar.Items.Add(new ToolStripSeparator());
+            var sepNav = Sep(false);
+            bar.Items.Add(sepNav);
+            studioOnly.Add(prevBtn); studioOnly.Add(nextBtn); studioOnly.Add(sepNav); studioOnly.Add(lblZoomBar);
 
-            bar.Items.Add(Btn("", "Alejar (−)", (s, e) => Canvas.ZoomStep(-1)));
-            bar.Items.Add(Btn("", "Acercar (+)", (s, e) => Canvas.ZoomStep(1)));
-            bar.Items.Add(Btn("", "Ajustar a la ventana (0)", (s, e) => Canvas.Fit()));
+            bar.Items.Add(Btn(GZoomOut, "Alejar (−)", (s, e) => Canvas.ZoomStep(-1)));
+            lblZoomBar.ForeColor = Theme.TextDim;
+            lblZoomBar.AutoSize = false;
+            lblZoomBar.Size = new Size(Theme.S(48), Theme.S(36));
+            lblZoomBar.ToolTipText = "Zoom";
+            bar.Items.Add(lblZoomBar);
+            bar.Items.Add(Btn(GZoomIn, "Acercar (+)", (s, e) => Canvas.ZoomStep(1)));
+            bar.Items.Add(Btn(GFit, "Ajustar a la ventana (0)", (s, e) => Canvas.Fit()));
             var actual = Btn((Image)null, "Tamaño real 100% (1)", (s, e) => Canvas.ActualSize());
             actual.DisplayStyle = ToolStripItemDisplayStyle.Text;
             actual.Text = "1:1";
             actual.Font = Theme.UIBold;
             bar.Items.Add(actual);
-            bar.Items.Add(new ToolStripSeparator());
 
-            var rotL = Theme.Glyph("", Theme.S(20), Theme.Text);
-            rotL.RotateFlip(RotateFlipType.RotateNoneFlipX);
-            bar.Items.Add(Btn(rotL, "Girar a la izquierda (Ctrl+L)", (s, e) => Canvas.Rotate(false)));
-            bar.Items.Add(Btn("", "Girar a la derecha (Ctrl+R)", (s, e) => Canvas.Rotate(true)));
-            bar.Items.Add(new ToolStripSeparator());
+            bar.Items.Add(Sep(true));
+            AddBasic(Btn(RotLeftIcon(Theme.Text), "Girar a la izquierda (Ctrl+L)", (s, e) => Canvas.Rotate(false)));
+            AddBasic(Btn(GRotate, "Girar a la derecha (Ctrl+R)", (s, e) => Canvas.Rotate(true)));
 
-            AddTool(Tool.Pan, Theme.Glyph("", Theme.S(20), Theme.Text), "Mover / ver (V)");
-            AddTool(Tool.Pen, Theme.Glyph("", Theme.S(20), Theme.Text), "Lápiz (P)");
-            AddTool(Tool.Highlighter, Theme.Glyph("", Theme.S(20), Theme.Text), "Resaltador (M)");
-            AddTool(Tool.Line, ShapeIcon(Tool.Line), "Línea (L) — Mayús para ángulos rectos");
-            AddTool(Tool.Arrow, ShapeIcon(Tool.Arrow), "Flecha (A)");
-            AddTool(Tool.Rect, ShapeIcon(Tool.Rect), "Rectángulo (R) — Mayús para cuadrado");
-            AddTool(Tool.Ellipse, ShapeIcon(Tool.Ellipse), "Elipse (E) — Mayús para círculo");
-            AddTool(Tool.Text, Theme.Glyph("", Theme.S(20), Theme.Text), "Texto (T) — Intro para terminar");
-            AddTool(Tool.Eraser, Theme.Glyph("", Theme.S(20), Theme.Text), "Borrador: clic sobre una anotación (B)");
+            bar.Items.Add(Sep(true));
+            foreach (var t in AllTools) AddBasic(ToolButton(t));
 
+            bar.Items.Add(Sep(true));
             colorBtn = new ToolStripDropDownButton();
             colorBtn.DisplayStyle = ToolStripItemDisplayStyle.Image;
             colorBtn.ToolTipText = "Color";
             colorBtn.Image = Theme.Swatch(Canvas.DrawColor, Theme.S(20));
-            colorBtn.Margin = new Padding(Theme.S(4), Theme.S(2), Theme.S(1), Theme.S(2));
+            colorBtn.Margin = new Padding(Theme.S(1), Theme.S(2), Theme.S(1), Theme.S(2));
             StyleDropDown(colorBtn);
             for (int i = 0; i < Palette.Length; i++)
             {
@@ -227,59 +427,128 @@ namespace VisorFotos
             }
             colorBtn.DropDownItems.Add(new ToolStripSeparator());
             var more = new ToolStripMenuItem("Más colores…");
-            more.Click += (s, e) =>
-            {
-                using (var cd = new ColorDialog { Color = Canvas.DrawColor, FullOpen = true })
-                    if (cd.ShowDialog(this) == DialogResult.OK) SetColor(cd.Color);
-            };
+            more.Click += (s, e) => MoreColors();
             colorBtn.DropDownItems.Add(more);
-            bar.Items.Add(colorBtn);
+            AddBasic(colorBtn);
 
             widthBtn = new ToolStripDropDownButton();
             widthBtn.DisplayStyle = ToolStripItemDisplayStyle.Image;
             widthBtn.ToolTipText = "Grosor del trazo y tamaño del texto";
             widthBtn.Image = WidthIcon(Canvas.StrokeWidth);
             StyleDropDown(widthBtn);
-            foreach (float w in new float[] { 1, 2, 3, 4, 6, 8, 12, 16 })
+            foreach (float w in Widths)
             {
                 float ww = w;
                 var it = new ToolStripMenuItem(w + " px", WidthIcon(w));
                 it.Click += (s, e) => SetWidth(ww);
                 widthBtn.DropDownItems.Add(it);
             }
-            bar.Items.Add(widthBtn);
-            bar.Items.Add(new ToolStripSeparator());
+            AddBasic(widthBtn);
 
-            undoBtn = Btn("", "Deshacer (Ctrl+Z)", (s, e) => Canvas.Undo());
-            redoBtn = Btn("", "Rehacer (Ctrl+Y)", (s, e) => Canvas.Redo());
-            bar.Items.Add(undoBtn); bar.Items.Add(redoBtn);
+            bar.Items.Add(Sep(true));
+            undoBtn = Btn(GUndo, "Deshacer (Ctrl+Z)", (s, e) => Canvas.Undo());
+            redoBtn = Btn(GRedo, "Rehacer (Ctrl+Y)", (s, e) => Canvas.Redo());
+            AddBasic(undoBtn); AddBasic(redoBtn);
 
-            var menu = new ToolStripDropDownButton();
-            menu.Image = Theme.Glyph("", Theme.S(20), Theme.Text);
+            // A la derecha (se colocan de derecha a izquierda): menú, separación y vistas
+            menu = new ToolStripDropDownButton();
+            menu.Image = G(GMore);
             menu.DisplayStyle = ToolStripItemDisplayStyle.Image;
             menu.ShowDropDownArrow = false;
             menu.ToolTipText = "Más opciones";
             menu.Alignment = ToolStripItemAlignment.Right;
             menu.AutoSize = false;
             menu.Size = new Size(Theme.S(38), Theme.S(36));
+            menu.Tag = "nogroup";
+            menu.Overflow = ToolStripItemOverflow.Never;
             StyleDropDown(menu);
-            AddMenu(menu, "Abrir…", "Ctrl+O", OpenDialog);
-            AddMenu(menu, "Guardar", "Ctrl+S", () => SaveCurrent(false));
-            AddMenu(menu, "Guardar como…", "Ctrl+Mayús+S", () => SaveCurrent(true));
-            AddMenu(menu, "Imprimir…", "Ctrl+P", ShowPrint);
-            menu.DropDownItems.Add(new ToolStripSeparator());
-            AddMenu(menu, "Copiar imagen", "Ctrl+C", CopyImage);
-            AddMenu(menu, "Abrir ubicación del archivo", "", OpenLocation);
-            AddMenu(menu, "Mover a la papelera", "Supr", DeleteCurrent);
-            menu.DropDownItems.Add(new ToolStripSeparator());
-            AddMenu(menu, "Borrar todas las anotaciones", "", () => Canvas.ClearAnnots());
-            AddMenu(menu, "Pantalla completa", "F11", ToggleFullscreen);
-            menu.DropDownItems.Add(new ToolStripSeparator());
-            AddMenu(menu, Installer.IsInstalled ? "Usar como visor predeterminado…" : "Instalar en este equipo…", "", InstallerMenu);
-            AddMenu(menu, "Atajos de teclado", "F1", ShowHelp);
+            BuildMenu();
             bar.Items.Add(menu);
+            var sepR = Sep(false);
+            sepR.Alignment = ToolStripItemAlignment.Right;
+            sepR.Overflow = ToolStripItemOverflow.Never;
+            bar.Items.Add(sepR);
+            foreach (var m in new[] { ViewMode.Immersive, ViewMode.Studio, ViewMode.Basic })
+            {
+                var mm = m;
+                var b = Btn(ViewIcon(m, Theme.Text), ViewName(m), (s, e) => SetView(mm));
+                b.Alignment = ToolStripItemAlignment.Right;
+                b.Overflow = ToolStripItemOverflow.Never;
+                viewButtons[m] = b;
+                bar.Items.Add(b);
+            }
+
+            widthMenu.Renderer = new DarkRenderer();
+            widthMenu.BackColor = Theme.Panel2;
+            widthMenu.ForeColor = Theme.Text;
+            widthMenu.Font = Theme.UI;
+            widthMenu.ImageScalingSize = new Size(Theme.S(18), Theme.S(18));
+            foreach (float w in Widths)
+            {
+                float ww = w;
+                var it = new ToolStripMenuItem(w + " px", WidthIcon(w));
+                it.Click += (s, e) => SetWidth(ww);
+                widthMenu.Items.Add(it);
+            }
 
             SelectTool(Tool.Pan);
+        }
+
+        void BuildMenu()
+        {
+            AddMenu("Abrir…", "Ctrl+O", OpenDialog);
+            AddMenu("Guardar", "Ctrl+S", () => SaveCurrent(false));
+            AddMenu("Guardar como…", "Ctrl+Mayús+S", () => SaveCurrent(true));
+            AddMenu("Imprimir…", "Ctrl+P", ShowPrint);
+            menu.DropDownItems.Add(new ToolStripSeparator());
+            AddMenu("Copiar imagen", "Ctrl+C", CopyImage);
+            AddMenu("Abrir ubicación del archivo", "", OpenLocation);
+            AddMenu("Mover a la papelera", "Supr", DeleteCurrent);
+            menu.DropDownItems.Add(new ToolStripSeparator());
+            AddMenu("Borrar todas las anotaciones", "", () => Canvas.ClearAnnots());
+            AddMenu("Pantalla completa", "F11", ToggleFullscreen);
+            menu.DropDownItems.Add(new ToolStripSeparator());
+
+            var config = new ToolStripMenuItem("Configuración");
+            config.Padding = new Padding(0, Theme.S(3), 0, Theme.S(3));
+            var startView = new ToolStripMenuItem("Vista al abrir la app");
+            foreach (var m in new[] { ViewMode.Basic, ViewMode.Studio, ViewMode.Immersive })
+            {
+                string key = ViewKey(m);
+                var it = new ToolStripMenuItem(m == ViewMode.Basic ? "Básica (predeterminada)" : m == ViewMode.Studio ? "Estudio" : "Inmersiva");
+                it.Click += (s, e) => SetStartView(key);
+                startViewItems[key] = it;
+                startView.DropDownItems.Add(it);
+            }
+            StyleSub(startView);
+            config.DropDownItems.Add(startView);
+            StyleSub(config);
+            menu.DropDownItems.Add(config);
+            UpdateStartViewChecks();
+
+            AddMenu(Installer.IsInstalled ? "Usar como visor predeterminado…" : "Instalar en este equipo…", "", InstallerMenu);
+            AddMenu("Atajos de teclado", "F1", ShowHelp);
+        }
+
+        void StyleSub(ToolStripMenuItem it)
+        {
+            it.DropDown.BackColor = Theme.Panel2;
+            it.DropDown.ForeColor = Theme.Text;
+            it.DropDown.Font = Theme.UI;
+            it.DropDown.Renderer = new DarkRenderer();
+        }
+
+        void SetStartView(string key)
+        {
+            Settings.Set("view.start", key);
+            Settings.Save();
+            UpdateStartViewChecks();
+        }
+
+        void UpdateStartViewChecks()
+        {
+            string cur = ViewKey(ParseView(Settings.Get("view.start", "basic")));
+            foreach (var kv in startViewItems) kv.Value.Checked = kv.Key == cur;
         }
 
         void StyleDropDown(ToolStripDropDownItem dd)
@@ -291,7 +560,7 @@ namespace VisorFotos
             dd.DropDown.Renderer = new DarkRenderer();
         }
 
-        void AddMenu(ToolStripDropDownButton menu, string text, string keys, Action a)
+        void AddMenu(string text, string keys, Action a)
         {
             var it = new ToolStripMenuItem(text);
             it.ShortcutKeyDisplayString = keys;
@@ -300,17 +569,156 @@ namespace VisorFotos
             menu.DropDownItems.Add(it);
         }
 
-        void AddTool(Tool t, Image img, string tip)
+        void BuildRail()
         {
-            var b = Btn(img, tip, (s, e) => SelectTool(t));
-            toolButtons[t] = b;
-            bar.Items.Add(b);
+            rail.Renderer = new GroupRenderer();
+            rail.GripStyle = ToolStripGripStyle.Hidden;
+            rail.BackColor = Theme.Bg;
+            rail.ForeColor = Theme.Text;
+            rail.ImageScalingSize = new Size(Theme.S(20), Theme.S(20));
+            rail.LayoutStyle = ToolStripLayoutStyle.VerticalStackWithOverflow;
+            rail.Dock = DockStyle.Left;
+            rail.AutoSize = false;
+            rail.Width = Theme.S(58);
+            rail.Padding = new Padding(Theme.S(9), Theme.S(12), Theme.S(9), Theme.S(12));
+            foreach (var t in AllTools) rail.Items.Add(ToolButton(t));
+            var s1 = new ToolStripSeparator(); s1.Margin = new Padding(0, Theme.S(6), 0, Theme.S(6));
+            rail.Items.Add(s1);
+            rail.Items.Add(Btn(RotLeftIcon(Theme.Text), "Girar a la izquierda (Ctrl+L)", (s, e) => Canvas.Rotate(false)));
+            rail.Items.Add(Btn(GRotate, "Girar a la derecha (Ctrl+R)", (s, e) => Canvas.Rotate(true)));
+            rail.Visible = false;
+            SelectTool(Canvas.Tool);
+        }
+
+        void BuildStudio()
+        {
+            side.Dock = DockStyle.Right;
+            side.Colors = StudioColors;
+            side.GetColor = () => Canvas.DrawColor;
+            side.SetColor = SetColor;
+            side.MoreColors = MoreColors;
+            side.Widths = Widths;
+            side.GetWidth = () => Canvas.StrokeWidth;
+            side.SetWidth = SetWidth;
+            side.Undo = () => Canvas.Undo();
+            side.Redo = () => Canvas.Redo();
+            side.ClearAll = () => Canvas.ClearAnnots();
+            side.CanUndo = () => Canvas.CanUndo;
+            side.CanRedo = () => Canvas.CanRedo;
+            side.Visible = false;
+
+            film.Dock = DockStyle.Bottom;
+            film.Pick = i => NavigateTo(i);
+            film.Visible = false;
+        }
+
+        void BuildOverlays()
+        {
+            navL = new OverlayBar { Anchor = OverlayAnchor.LeftMiddle, Round = true, Margin = Theme.S(14), When = () => files.Count > 1 };
+            navL.Add(new OverlayItem { Glyph = GPrev, Tip = "Foto anterior (←)", Click = () => Navigate(-1) });
+            navR = new OverlayBar { Anchor = OverlayAnchor.RightMiddle, Round = true, Margin = Theme.S(14), When = () => files.Count > 1 };
+            navR.Add(new OverlayItem { Glyph = GNext, Tip = "Foto siguiente (→)", Click = () => Navigate(1) });
+
+            var info = new OverlayBar { Anchor = OverlayAnchor.TopLeft, IsLabel = true, Margin = Theme.S(16), When = () => Immersive && Canvas.Image != null };
+            info.Add(new OverlayItem { TextFunc = () => CurrentPath != null ? Path.GetFileName(CurrentPath) : "" });
+            info.Add(new OverlayItem
+            {
+                TextFunc = () => (files.Count > 0 && index >= 0 ? (index + 1) + " de " + files.Count + "  ·  " : "") +
+                    (Canvas.Image != null ? Canvas.Image.Width + " × " + Canvas.Image.Height + " px" : "")
+            });
+
+            var white = Color.FromArgb(238, 238, 238);
+            var dark = Color.FromArgb(17, 17, 17);
+            var dock = new OverlayBar { Anchor = OverlayAnchor.BottomCenter, Margin = Theme.S(20), When = () => Immersive };
+            dock.Add(new OverlayItem { Glyph = GOpen, Tip = "Abrir (Ctrl+O)", Click = OpenDialog });
+            dock.Add(new OverlayItem { Glyph = GSave, Tip = "Guardar (Ctrl+S)", Click = () => SaveCurrent(false), IsEnabled = () => Canvas.Image != null });
+            dock.Add(new OverlayItem { Glyph = GPrint, Text = "Imprimir", Tip = "Imprimir (Ctrl+P)", Click = ShowPrint });
+            dock.Sep();
+            dock.Add(new OverlayItem { Glyph = GZoomOut, Tip = "Alejar (−)", Click = () => Canvas.ZoomStep(-1) });
+            dock.Add(new OverlayItem
+            {
+                TextFunc = () => Canvas.Image != null ? Math.Round(Canvas.Zoom * 100) + " %" : "—",
+                Tip = "Alternar ajustar / 100 %",
+                Click = () => { if (Canvas.FitMode) Canvas.ActualSize(); else Canvas.Fit(); }
+            });
+            dock.Add(new OverlayItem { Glyph = GZoomIn, Tip = "Acercar (+)", Click = () => Canvas.ZoomStep(1) });
+            dock.Add(new OverlayItem { Glyph = GFit, Tip = "Ajustar a la ventana (0)", Click = () => Canvas.Fit() });
+            dock.Sep();
+            dock.Add(new OverlayItem { Icon = RotLeftIcon(white), Tip = "Girar a la izquierda (Ctrl+L)", Click = () => Canvas.Rotate(false) });
+            dock.Add(new OverlayItem { Glyph = GRotate, Tip = "Girar a la derecha (Ctrl+R)", Click = () => Canvas.Rotate(true) });
+            dock.Sep();
+            dock.Add(new OverlayItem { Glyph = GPen, Text = "Anotar", Tip = "Mostrar u ocultar las herramientas de anotación", Click = ToggleAnnotate, IsChecked = () => annotateOpen });
+            dock.Sep();
+            foreach (var m in new[] { ViewMode.Basic, ViewMode.Studio, ViewMode.Immersive })
+            {
+                var mm = m;
+                dock.Add(new OverlayItem { Icon = ViewIcon(m, white), IconOn = ViewIcon(m, dark), Tip = ViewName(m), Click = () => SetView(mm), IsChecked = () => view == mm });
+            }
+            dock.Sep();
+            OverlayItem moreItem = null;
+            moreItem = dock.Add(new OverlayItem
+            {
+                Glyph = GMore, Tip = "Más opciones",
+                Click = () => menu.DropDown.Show(Canvas, new Point(moreItem.Bounds.Right, moreItem.Bounds.Top - Theme.S(6)), ToolStripDropDownDirection.AboveLeft)
+            });
+
+            var tools = new OverlayBar { Anchor = OverlayAnchor.BottomCenter, Margin = Theme.S(20 + 46 + 10), When = () => Immersive && annotateOpen };
+            foreach (var t in AllTools)
+            {
+                if (t == Tool.Pan) continue;
+                var tt = t;
+                var it = new OverlayItem { Tip = ToolTipFor(t), Click = () => SelectTool(tt), IsChecked = () => Canvas.Tool == tt };
+                string g = ToolGlyph(t);
+                if (g != null) it.Glyph = g; else { it.Icon = ShapeIcon(t, white); it.IconOn = ShapeIcon(t, dark); }
+                tools.Add(it);
+            }
+            tools.Sep();
+            for (int i = 0; i < Palette.Length; i++)
+            {
+                var c = Palette[i];
+                tools.Add(new OverlayItem { Dot = () => c, Tip = PaletteNames[i], Click = () => SetColor(c), IsChecked = () => Canvas.DrawColor.ToArgb() == c.ToArgb() });
+            }
+            tools.Add(new OverlayItem { Text = "+", Tip = "Más colores…", Click = MoreColors });
+            tools.Sep();
+            OverlayItem widthItem = null;
+            widthItem = tools.Add(new OverlayItem
+            {
+                TextFunc = () => Canvas.StrokeWidth + " px", Tip = "Grosor del trazo y tamaño del texto",
+                Click = () => widthMenu.Show(Canvas, new Point(widthItem.Bounds.Left, widthItem.Bounds.Top - Theme.S(6)), ToolStripDropDownDirection.AboveRight)
+            });
+            tools.Sep();
+            tools.Add(new OverlayItem { Glyph = GUndo, Tip = "Deshacer (Ctrl+Z)", Click = () => Canvas.Undo(), IsEnabled = () => Canvas.CanUndo });
+            tools.Add(new OverlayItem { Glyph = GRedo, Tip = "Rehacer (Ctrl+Y)", Click = () => Canvas.Redo(), IsEnabled = () => Canvas.CanRedo });
+
+            Canvas.Overlays.Add(navL);
+            Canvas.Overlays.Add(navR);
+            Canvas.Overlays.Add(info);
+            Canvas.Overlays.Add(tools);
+            Canvas.Overlays.Add(dock);
+        }
+
+        public void TestOpenAnnotate() { annotateOpen = true; SelectTool(Tool.Pen); }
+
+        void ToggleAnnotate()
+        {
+            annotateOpen = !annotateOpen;
+            if (annotateOpen && Canvas.Tool == Tool.Pan) SelectTool(Tool.Pen);
+            else if (!annotateOpen) SelectTool(Tool.Pan);
+            Canvas.Invalidate();
         }
 
         void SelectTool(Tool t)
         {
             Canvas.Tool = t;
-            foreach (var kv in toolButtons) kv.Value.Checked = kv.Key == t;
+            foreach (var kv in toolButtons) foreach (var b in kv.Value) b.Checked = kv.Key == t;
+            if (Immersive) annotateOpen = t != Tool.Pan;
+            Canvas.Invalidate();
+        }
+
+        void MoreColors()
+        {
+            using (var cd = new ColorDialog { Color = Canvas.DrawColor, FullOpen = true })
+                if (cd.ShowDialog(this) == DialogResult.OK) SetColor(cd.Color);
         }
 
         void SetColor(Color c)
@@ -319,6 +727,7 @@ namespace VisorFotos
             var old = colorBtn.Image; colorBtn.Image = Theme.Swatch(c, Theme.S(20)); if (old != null) old.Dispose();
             Settings.SetInt("color", c.ToArgb());
             if (Canvas.Tool == Tool.Pan || Canvas.Tool == Tool.Eraser) SelectTool(Tool.Pen);
+            side.Invalidate(); Canvas.Invalidate();
         }
 
         void SetWidth(float w)
@@ -326,25 +735,27 @@ namespace VisorFotos
             Canvas.StrokeWidth = w;
             var old = widthBtn.Image; widthBtn.Image = WidthIcon(w); if (old != null) old.Dispose();
             Settings.SetFloat("width", w);
+            side.Invalidate(); Canvas.Invalidate();
         }
 
         void BuildStatus()
         {
-            status.Renderer = new DarkRenderer();
-            status.BackColor = Theme.Panel;
+            status.Renderer = new StatusRenderer();
+            status.BackColor = Theme.Bg;
             status.ForeColor = Theme.TextDim;
             status.Font = Theme.UISmall;
             status.SizingGrip = false;
-            status.Padding = new Padding(Theme.S(8), Theme.S(2), Theme.S(8), Theme.S(2));
+            status.Padding = new Padding(Theme.S(10), Theme.S(3), Theme.S(10), Theme.S(3));
             lblFile.Spring = true;
             lblFile.TextAlign = ContentAlignment.MiddleLeft;
             foreach (var l in new[] { lblFile, lblDims, lblSize, lblIndex, lblZoom })
             {
                 l.ForeColor = Theme.TextDim;
-                l.Margin = new Padding(Theme.S(10), 0, 0, 0);
+                l.Margin = new Padding(Theme.S(12), 0, 0, 0);
                 status.Items.Add(l);
             }
             lblFile.ForeColor = Theme.Text;
+            lblFile.Font = new Font(Theme.UISmall, FontStyle.Bold);
         }
 
         void UpdateTitle()
@@ -358,9 +769,56 @@ namespace VisorFotos
             lblFile.Text = CurrentPath != null ? Path.GetFileName(CurrentPath) : "";
             lblDims.Text = Canvas.Image != null ? Canvas.Image.Width + " × " + Canvas.Image.Height + " px" : "";
             lblSize.Text = currentLi != null ? ImageIO.FormatSize(currentLi.FileSize) : "";
-            lblIndex.Text = files.Count > 0 && index >= 0 ? (index + 1) + " / " + files.Count : "";
+            lblIndex.Text = files.Count > 0 && index >= 0 ? (index + 1) + " de " + files.Count : "";
             lblZoom.Text = Canvas.Image != null ? Math.Round(Canvas.Zoom * 100) + " %" : "";
+            lblZoomBar.Text = lblZoom.Text;
             if (prevBtn != null) { prevBtn.Enabled = files.Count > 1; nextBtn.Enabled = files.Count > 1; }
+            if (side.Visible) UpdateInfo();
+        }
+
+        void UpdateFilm()
+        {
+            if (film.Visible) film.SetFiles(files, index);
+        }
+
+        string ExifText(int id)
+        {
+            if (currentLi == null || currentLi.Props == null) return null;
+            foreach (var p in currentLi.Props)
+                if (p.Id == id && p.Type == 2 && p.Value != null)
+                {
+                    string s = Encoding.ASCII.GetString(p.Value).TrimEnd('\0', ' ').Trim();
+                    return s.Length > 0 ? s : null;
+                }
+            return null;
+        }
+
+        void UpdateInfo()
+        {
+            var rows = new List<KeyValuePair<string, string>>();
+            if (Canvas.Image != null)
+            {
+                var es = new CultureInfo("es-ES");
+                string date = ExifText(0x9003) ?? ExifText(0x0132);
+                DateTime dt;
+                if (date != null && DateTime.TryParseExact(date, "yyyy:MM:dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
+                    date = dt.ToString("d MMM yyyy, HH:mm", es);
+                else if (CurrentPath != null && File.Exists(CurrentPath))
+                    date = File.GetLastWriteTime(CurrentPath).ToString("d MMM yyyy, HH:mm", es);
+                if (date != null) rows.Add(new KeyValuePair<string, string>("Fecha", date));
+                string make = ExifText(0x010F), model = ExifText(0x0110);
+                string cam = model != null && make != null && !model.StartsWith(make, StringComparison.OrdinalIgnoreCase) ? make + " " + model : (model ?? make);
+                if (cam != null) rows.Add(new KeyValuePair<string, string>("Cámara", cam));
+                rows.Add(new KeyValuePair<string, string>("Tamaño", Canvas.Image.Width + " × " + Canvas.Image.Height + " px"));
+                if (currentLi != null && CurrentPath != null)
+                    rows.Add(new KeyValuePair<string, string>("Archivo", Path.GetExtension(CurrentPath).TrimStart('.').ToUpperInvariant() + " · " + ImageIO.FormatSize(currentLi.FileSize)));
+                double wcm = Canvas.Image.Width / 300.0 * 2.54, hcm = Canvas.Image.Height / 300.0 * 2.54;
+                rows.Add(new KeyValuePair<string, string>("Imprime nítida", "hasta " + wcm.ToString(wcm >= 10 ? "0" : "0.#", es) + " × " + hcm.ToString(hcm >= 10 ? "0" : "0.#", es) + " cm"));
+                if (CurrentPath != null)
+                    rows.Add(new KeyValuePair<string, string>("Carpeta", Path.GetFileName(Path.GetDirectoryName(CurrentPath)) ?? ""));
+            }
+            side.Info = rows;
+            side.Invalidate();
         }
 
         void UpdateUndo()
@@ -368,6 +826,7 @@ namespace VisorFotos
             if (undoBtn == null) return;
             undoBtn.Enabled = Canvas.CanUndo;
             redoBtn.Enabled = Canvas.CanRedo;
+            side.Invalidate();
         }
 
         // ---------------- archivos ----------------
@@ -457,7 +916,7 @@ namespace VisorFotos
             Canvas.Message = error;
             Canvas.SetImage(li != null ? li.Bitmap : null);
             if (old != null && old.Bitmap != null) old.Bitmap.Dispose();
-            UpdateTitle(); UpdateStatus(); UpdateUndo();
+            UpdateTitle(); UpdateStatus(); UpdateUndo(); UpdateFilm();
             Prefetch();
         }
 
@@ -548,7 +1007,7 @@ namespace VisorFotos
                     files = ImageIO.SiblingImages(CurrentPath);
                     index = files.FindIndex(f => string.Equals(f, CurrentPath, StringComparison.OrdinalIgnoreCase));
                 }
-                UpdateTitle(); UpdateStatus(); UpdateUndo();
+                UpdateTitle(); UpdateStatus(); UpdateUndo(); UpdateFilm();
                 return true;
             }
             catch (Exception ex)
@@ -598,7 +1057,7 @@ namespace VisorFotos
                     Canvas.Message = null;
                     Canvas.SetImage(null);
                     if (old != null && old.Bitmap != null) old.Bitmap.Dispose();
-                    UpdateTitle(); UpdateStatus();
+                    UpdateTitle(); UpdateStatus(); UpdateFilm();
                 }
                 else
                 {
@@ -625,20 +1084,19 @@ namespace VisorFotos
             if (!fullscreen)
             {
                 prevState = WindowState; prevBounds = Bounds;
-                bar.Visible = false; status.Visible = false;
+                fullscreen = true;
                 FormBorderStyle = FormBorderStyle.None;
                 WindowState = FormWindowState.Normal;
                 Bounds = Screen.FromControl(this).Bounds;
-                fullscreen = true;
             }
             else
             {
+                fullscreen = false;
                 FormBorderStyle = FormBorderStyle.Sizable;
                 Bounds = prevBounds;
                 WindowState = prevState;
-                bar.Visible = true; status.Visible = true;
-                fullscreen = false;
             }
+            ApplyView();
             Canvas.Fit();
         }
 
@@ -653,6 +1111,8 @@ namespace VisorFotos
             MessageBox.Show(this,
                 "Abrir: Ctrl+O      Guardar: Ctrl+S      Guardar como: Ctrl+Mayús+S\n" +
                 "Imprimir: Ctrl+P      Copiar: Ctrl+C      Papelera: Supr\n\n" +
+                "Vistas: Ctrl+1 básica · Ctrl+2 estudio · Ctrl+3 inmersiva\n" +
+                "(la vista con la que se abre la app se elige en ⋯ › Configuración)\n\n" +
                 "Foto anterior / siguiente: ← →  (también Re Pág / Av Pág)\n" +
                 "Primera / última: Inicio / Fin\n" +
                 "Zoom: rueda del ratón, + y −      Ajustar: 0      100 %: 1\n" +
@@ -680,6 +1140,9 @@ namespace VisorFotos
                 case Keys.Control | Keys.C: CopyImage(); return true;
                 case Keys.Control | Keys.R: Canvas.Rotate(true); return true;
                 case Keys.Control | Keys.L: Canvas.Rotate(false); return true;
+                case Keys.Control | Keys.D1: case Keys.Control | Keys.NumPad1: SetView(ViewMode.Basic); return true;
+                case Keys.Control | Keys.D2: case Keys.Control | Keys.NumPad2: SetView(ViewMode.Studio); return true;
+                case Keys.Control | Keys.D3: case Keys.Control | Keys.NumPad3: SetView(ViewMode.Immersive); return true;
                 case Keys.Left: case Keys.PageUp: Navigate(-1); return true;
                 case Keys.Right: case Keys.PageDown: Navigate(1); return true;
                 case Keys.Home: NavigateTo(0); return true;

@@ -131,10 +131,16 @@ namespace VisorFotos
                 try
                 {
                     step++;
-                    if (step == 1) { Shot(form, Path.Combine(dir, "1-main.png")); AddDemoAnnots(form.Canvas); }
-                    else if (step == 2)
+                    if (step == 1) { form.Canvas.ForceShowOverlays = true; form.Canvas.Invalidate(); }
+                    else if (step == 2) { Shot(form, Path.Combine(dir, "1-main.png")); AddDemoAnnots(form.Canvas); }
+                    else if (step == 3) { Shot(form, Path.Combine(dir, "2-annots.png")); form.SetView(ViewMode.Studio); }
+                    else if (step == 4) { Shot(form, Path.Combine(dir, "2b-estudio.png")); form.SetView(ViewMode.Immersive); }
+                    else if (step == 5) { Shot(form, Path.Combine(dir, "2c-inmersiva.png")); form.TestOpenAnnotate(); form.Canvas.Invalidate(); }
+                    else if (step == 6)
                     {
-                        Shot(form, Path.Combine(dir, "2-annots.png"));
+                        Shot(form, Path.Combine(dir, "2d-inmersiva-anotar.png"));
+                        form.SetView(ViewMode.Basic);
+                        form.Canvas.ForceShowOverlays = false;
                         // girar, guardar y volver a abrir
                         form.Canvas.Rotate(true);
                         string saved = Path.Combine(dir, "guardada.jpg");
@@ -146,7 +152,7 @@ namespace VisorFotos
                         form.Canvas.Rotate(false);
                         form.Canvas.ZoomAt(2f, new PointF(form.Canvas.Width / 2f, form.Canvas.Height / 2f));
                     }
-                    else if (step == 3)
+                    else if (step == 7)
                     {
                         Shot(form, Path.Combine(dir, "3-zoom.png"));
                         form.Canvas.Fit();
@@ -155,13 +161,13 @@ namespace VisorFotos
                         pf.Location = new Point(60, 60);
                         pf.Show(form);
                     }
-                    else if (step == 4)
+                    else if (step == 8)
                     {
                         Shot(pf, Path.Combine(dir, "4-print.png"));
                         using (var p = pf.RenderPreviewPage(4f)) p.Save(Path.Combine(dir, "5-page.png"), ImageFormat.Png);
                         pf.TestSetup(5, 0, 0, true); // 10x15 arriba a la izquierda con marcas
                     }
-                    else if (step == 5)
+                    else if (step == 9)
                     {
                         Shot(pf, Path.Combine(dir, "6-print-10x15.png"));
                         using (var p = pf.RenderPreviewPage(4f)) p.Save(Path.Combine(dir, "7-page-10x15.png"), ImageFormat.Png);
@@ -176,7 +182,7 @@ namespace VisorFotos
                         cf.Show(form);
                         pfCrop = cf;
                     }
-                    else if (step == 6)
+                    else if (step == 10)
                     {
                         Shot(pfCrop, Path.Combine(dir, "8-crop.png"));
                         pfCrop.Close();

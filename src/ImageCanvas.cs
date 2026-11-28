@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 namespace VisorFotos
 {
-    class ImageCanvas : Control
+    partial class ImageCanvas : Control
     {
         public Bitmap Image { get; private set; }
         public List<Annot> Annots = new List<Annot>();
@@ -41,6 +41,7 @@ namespace VisorFotos
             BackColor = Theme.Bg;
             hqTimer.Interval = 140;
             hqTimer.Tick += (s, e) => BuildCache();
+            InitOverlays();
         }
 
         public Tool Tool
@@ -50,12 +51,7 @@ namespace VisorFotos
             {
                 CommitText();
                 tool = value; hover = null;
-                switch (tool)
-                {
-                    case Tool.Pan: Cursor = Cursors.Default; break;
-                    case Tool.Text: Cursor = Cursors.IBeam; break;
-                    default: Cursor = Cursors.Cross; break;
-                }
+                ApplyCursor();
                 Invalidate();
             }
         }
@@ -121,7 +117,8 @@ namespace VisorFotos
         float FitZoom()
         {
             if (Image == null || Width < 10 || Height < 10) return 1f;
-            float z = Math.Min((float)Width / Image.Width, (float)Height / Image.Height);
+            float aw = Math.Max(10, Width - 2 * FitMargin), ah = Math.Max(10, Height - 2 * FitMargin);
+            float z = Math.Min(aw / Image.Width, ah / Image.Height);
             return Math.Min(1f, z);
         }
 
@@ -203,7 +200,12 @@ namespace VisorFotos
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics;
+            PaintContent(e.Graphics);
+            PaintOverlays(e.Graphics);
+        }
+
+        void PaintContent(Graphics g)
+        {
             g.Clear(BackColor);
             if (Image == null)
             {
@@ -226,6 +228,7 @@ namespace VisorFotos
             }
 
             float w = Image.Width * Zoom, h = Image.Height * Zoom;
+            if (PhotoShadow) PaintShadow(g, w, h);
             if (Zoom < 0.999f)
             {
                 if (cache != null && Math.Abs(cacheZoom - Zoom) < 1e-5f)
@@ -281,6 +284,7 @@ namespace VisorFotos
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
+            if (OverlayMouseDown(e)) return;
             if (editor != null) { CommitText(); if (tool == Tool.Text) return; }
             Focus();
             if (Image == null) return;
@@ -324,6 +328,7 @@ namespace VisorFotos
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (OverlayMouseMove(e)) return;
             if (Image == null) return;
             if (panning)
             {
@@ -373,6 +378,7 @@ namespace VisorFotos
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            if (OverlayMouseUp(e)) return;
             if (panning) { panning = false; Tool = tool; return; }
             erasing = false;
             if (current != null)
@@ -393,6 +399,7 @@ namespace VisorFotos
         protected override void OnMouseDoubleClick(MouseEventArgs e)
         {
             base.OnMouseDoubleClick(e);
+            if (OverlayHit(e.Location) != null) return;
             if (Image == null || tool != Tool.Pan || e.Button != MouseButtons.Left) return;
             if (FitMode && FitZoom() < 1f) ZoomAt(1f, e.Location);
             else Fit();
@@ -514,7 +521,7 @@ namespace VisorFotos
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { DropCache(); hqTimer.Dispose(); }
+            if (disposing) { DropCache(); hqTimer.Dispose(); hideTimer.Dispose(); tip.Dispose(); if (glyphFont != null) glyphFont.Dispose(); }
             base.Dispose(disposing);
         }
     }
