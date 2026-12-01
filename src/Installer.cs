@@ -138,7 +138,7 @@ namespace VisorFotos
             RemoveOldInstall();
             SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
 
-            if (SnipHost.Enabled)
+            if (SnipHost.ShouldRun)
             {
                 SnipHost.SetAutostart(true);
                 if (firstSnip) { Settings.SetBool("snip.welcomed", true); Settings.Save(); }

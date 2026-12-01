@@ -92,8 +92,16 @@ namespace VisorFotos
         public SnipKey Key, Key2;
         public volatile bool Recording;
         public volatile bool Paused;
+        public volatile bool SpacePreview;   // Espacio en el Explorador abre la vista previa
+        public IntPtr PreviewWindow;          // ventana de vista previa abierta (sus teclas también pasan por aquí)
         public event Action Fired;
         public event Action<SnipKey> Recorded;
+        public event Action<IntPtr> ExplorerSpace;
+        public event Action<int> PreviewKey;
+        int lastTyped;
+
+        // vuelve a enviar una tecla que se había retenido; este gancho la deja pasar
+        public static void Replay(int vk) { Native.SendKey((ushort)vk, Mine); }
 
         readonly Control ui;
         Thread thread;
@@ -176,6 +184,31 @@ namespace VisorFotos
                             if (h != null) Post(() => h(cur));
                             return new IntPtr(1);
                         }
+                        bool plain = !cur.Ctrl && !cur.Alt && !cur.Shift && !cur.Win;
+                        // con la vista previa delante: Espacio y Esc la cierran, ← → cambian de archivo, Intro lo abre
+                        IntPtr pw = PreviewWindow;
+                        if (plain && pw != IntPtr.Zero && (vk == 0x20 || vk == 0x1B || vk == 0x0D || vk == 0x25 || vk == 0x27)
+                            && W.GetForegroundWindow() == pw)
+                        {
+                            if (vk != 0x25 && vk != 0x27) swallowVk = vk; // las flechas se pueden mantener pulsadas
+                            var h = PreviewKey;
+                            if (h != null) Post(() => h(vk));
+                            return new IntPtr(1);
+                        }
+                        // Espacio en la lista de archivos del Explorador, salvo si se está escribiendo un nombre para buscarlo
+                        if (plain && vk == 0x20 && SpacePreview && unchecked(Environment.TickCount - lastTyped) > 800)
+                        {
+                            IntPtr fg;
+                            if (ExplorerView.FileViewHasFocus(out fg))
+                            {
+                                swallowVk = vk;
+                                var h = ExplorerSpace;
+                                if (h != null) Post(() => h(fg));
+                                return new IntPtr(1);
+                            }
+                        }
+                        if (vk != 0x20 && ((vk >= 0x30 && vk <= 0x5A) || (vk >= 0x60 && vk <= 0x6F) || (vk >= 0xBA && vk <= 0xE2)))
+                            lastTyped = Environment.TickCount;
                         if ((!Key.IsEmpty && cur.Same(Key)) || (!Key2.IsEmpty && cur.Same(Key2)))
                         {
                             swallowVk = vk;
@@ -218,15 +251,18 @@ namespace VisorFotos
         readonly NotifyIcon icon;
         readonly KeyHook hook;
         readonly EventWaitHandle exitEvent;
+        readonly QuickPreview preview;
         SnipToast toast;
         bool busy;
         SnipKey key;
-        ToolStripMenuItem snipItem;
+        ToolStripMenuItem snipItem, snipToggle, previewToggle;
 
         // ---------- control desde fuera ----------
 
         public static SnipKey ConfiguredKey { get { return SnipKey.Parse(Settings.Get("snip.key", "")); } }
         public static bool Enabled { get { return Settings.GetBool("snip.enabled", true); } }
+        // el proceso en segundo plano hace falta si están activos los recortes o la vista previa
+        public static bool ShouldRun { get { return Enabled || QuickPreview.Enabled; } }
 
         public static string Folder
         {
@@ -277,12 +313,15 @@ namespace VisorFotos
             catch { }
         }
 
-        public static void Enable(bool on)
+        // activa o desactiva «snip.enabled» o «preview.enabled» y deja el proceso en segundo plano como corresponde
+        public static void SetOption(string name, bool on)
         {
-            Settings.SetBool("snip.enabled", on);
+            Settings.SetBool(name, on);
             Settings.Save();
-            SetAutostart(on);
-            if (on) StartProcess(false); else StopRunning();
+            if (Current != null) { Current.Reload(); return; } // esta ventana es del propio proceso en segundo plano
+            SetAutostart(ShouldRun);
+            StopRunning();
+            if (ShouldRun) StartProcess(false);
         }
 
         // ---------- proceso en segundo plano ----------
@@ -308,11 +347,11 @@ namespace VisorFotos
 
             key = ConfiguredKey;
             hook = new KeyHook(invoker);
-            hook.Key = key;
-            // muchos teclados con tecla de recorte envían Win+Mayús+S: también se recoge
-            hook.Key2 = WinShiftS;
             hook.Fired += TakeSnip;
-            hook.Start();
+            preview = new QuickPreview(p => OpenEditor(p));
+            preview.WindowChanged += h2 => hook.PreviewWindow = h2;
+            hook.ExplorerSpace += preview.FromExplorer;
+            hook.PreviewKey += preview.Key;
 
             var menu = new ContextMenuStrip();
             menu.Renderer = new DarkRenderer();
@@ -324,14 +363,16 @@ namespace VisorFotos
             MenuItem(menu, "Abrir carpeta de recortes", OpenFolder);
             MenuItem(menu, "Abrir " + Installer.AppName, () => OpenEditor(null));
             menu.Items.Add(new ToolStripSeparator());
+            snipToggle = MenuItem(menu, "", () => Toggle("snip.enabled"));
+            previewToggle = MenuItem(menu, "Vista previa con Espacio en el Explorador", () => Toggle("preview.enabled"));
             MenuItem(menu, "Cambiar tecla de recorte…", () => ChangeKey(false));
-            MenuItem(menu, "Desactivar recortes", Disable);
 
             icon = new NotifyIcon();
             icon.Icon = Program.AppIcon ?? SystemIcons.Application;
             icon.ContextMenuStrip = menu;
             icon.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) TakeSnip(); };
-            UpdateKeyTexts();
+            ApplyOptions();
+            hook.Start();
             icon.Visible = true;
 
             exitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ExitEventName);
@@ -352,14 +393,40 @@ namespace VisorFotos
             return it;
         }
 
+        // lleva las opciones guardadas al gancho, al menú y al texto del icono
+        void ApplyOptions()
+        {
+            bool snip = Enabled, prev = QuickPreview.Enabled;
+            // muchos teclados con tecla de recorte envían Win+Mayús+S: también se recoge
+            hook.Key = snip ? key : new SnipKey();
+            hook.Key2 = snip ? WinShiftS : new SnipKey();
+            hook.SpacePreview = prev;
+            snipToggle.Checked = snip;
+            previewToggle.Checked = prev;
+            UpdateKeyTexts();
+        }
+
         void UpdateKeyTexts()
         {
             string k = key.Display();
             snipItem.Text = "Recortar ahora";
             snipItem.ShortcutKeyDisplayString = k;
-            if (!key.Same(WinShiftS)) k += " o Win+Mayús+S";
-            string tip = Installer.AppName + " · recortes con " + k;
+            snipToggle.Text = "Recortes con " + k;
+            var parts = new List<string>();
+            if (Enabled) parts.Add("recortes con " + k);
+            if (QuickPreview.Enabled) parts.Add("vista previa con Espacio");
+            string tip = Installer.AppName + (parts.Count > 0 ? " · " + string.Join(" · ", parts.ToArray()) : "");
             icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+        }
+
+        // otra ventana de la app ha cambiado las opciones dentro de este mismo proceso
+        void Reload()
+        {
+            Settings.Load();
+            key = ConfiguredKey;
+            ApplyOptions();
+            SetAutostart(ShouldRun);
+            icon.Visible = ShouldRun;
         }
 
         void Quit()
@@ -375,16 +442,27 @@ namespace VisorFotos
             foreach (Form f in Application.OpenForms) yield return f;
         }
 
-        void Disable()
+        void Toggle(string name)
         {
-            var r = MessageBox.Show("¿Desactivar los recortes de " + Installer.AppName + "?\n\n" +
-                "La tecla volverá a abrir la herramienta de recortes de Windows. Puedes activarlos otra vez en ⋯ › Configuración.",
-                Installer.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-            if (r != DialogResult.Yes) return;
-            Settings.SetBool("snip.enabled", false);
+            Settings.Load();
+            bool on = !Settings.GetBool(name, true);
+            bool other = name == "snip.enabled" ? QuickPreview.Enabled : Enabled;
+            if (!on && !other)
+            {
+                var r = MessageBox.Show("Con los recortes y la vista previa desactivados, " + Installer.AppName +
+                    " dejará de funcionar en segundo plano y la tecla de recorte volverá a abrir la herramienta de Windows.\n\n" +
+                    "Puedes activarlos otra vez en ⋯ › Configuración. ¿Desactivar?",
+                    Installer.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (r != DialogResult.Yes) return;
+                Settings.SetBool(name, false);
+                Settings.Save();
+                SetAutostart(false);
+                Quit();
+                return;
+            }
+            Settings.SetBool(name, on);
             Settings.Save();
-            SetAutostart(false);
-            Quit();
+            ApplyOptions();
         }
 
         static void OpenFolder()
@@ -403,10 +481,9 @@ namespace VisorFotos
                 if (KeyRecordForm.Ask(null, key, welcome, out k))
                 {
                     key = k;
-                    hook.Key = k;
                     Settings.Set("snip.key", k.ToString());
                     Settings.Save();
-                    UpdateKeyTexts();
+                    ApplyOptions();
                 }
                 if (welcome)
                     icon.ShowBalloonTip(6000, "Recortes de " + Installer.AppName,
@@ -418,6 +495,7 @@ namespace VisorFotos
         // desde la ventana normal de la app: para el proceso de recortes, pregunta la tecla y lo vuelve a arrancar
         public static void ChangeKeyFrom(IWin32Window owner)
         {
+            if (Current != null) { Current.ChangeKey(false); return; } // esta ventana es del propio proceso en segundo plano
             StopRunning();
             SnipKey k;
             if (KeyRecordForm.Ask(owner, ConfiguredKey, false, out k))
@@ -425,7 +503,7 @@ namespace VisorFotos
                 Settings.Set("snip.key", k.ToString());
                 Settings.Save();
             }
-            if (Enabled) StartProcess(false);
+            if (ShouldRun) StartProcess(false);
         }
 
         // ---------- recorte ----------

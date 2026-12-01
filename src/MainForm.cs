@@ -532,7 +532,7 @@ namespace VisorFotos
                     MessageBox.Show(this, "Para usar los recortes, instala primero " + Installer.AppName + " en este equipo (⋯ › Instalar en este equipo…).", Installer.AppName);
                     return;
                 }
-                SnipHost.Enable(!SnipHost.Enabled);
+                SnipHost.SetOption("snip.enabled", !SnipHost.Enabled);
             };
             var snipKey = new ToolStripMenuItem("Cambiar tecla de recorte…");
             snipKey.Click += (s, e) => SnipHost.ChangeKeyFrom(this);
@@ -551,6 +551,23 @@ namespace VisorFotos
             };
             StyleSub(snip);
             config.DropDownItems.Add(snip);
+
+            var previewOn = new ToolStripMenuItem("Vista previa con Espacio en el Explorador");
+            previewOn.Click += (s, e) =>
+            {
+                if (!QuickPreview.Enabled && !Installer.IsInstalled)
+                {
+                    MessageBox.Show(this, "Para usar la vista previa, instala primero " + Installer.AppName + " en este equipo (⋯ › Instalar en este equipo…).", Installer.AppName);
+                    return;
+                }
+                SnipHost.SetOption("preview.enabled", !QuickPreview.Enabled);
+            };
+            config.DropDownItems.Add(previewOn);
+            config.DropDownOpening += (s, e) =>
+            {
+                Settings.Load();
+                previewOn.Checked = QuickPreview.Enabled && Installer.IsInstalled;
+            };
             StyleSub(config);
             menu.DropDownItems.Add(config);
             UpdateStartViewChecks();
@@ -1151,7 +1168,8 @@ namespace VisorFotos
                 "R rectángulo · E elipse · T texto · B borrador\n" +
                 "Deshacer: Ctrl+Z      Rehacer: Ctrl+Y\n" +
                 "Botón central del ratón: mover la foto con cualquier herramienta\n\n" +
-                "Recorte de pantalla: " + SnipHost.ConfiguredKey.Display() + " (se cambia en ⋯ › Configuración › Recortes de pantalla)",
+                "Recorte de pantalla: " + SnipHost.ConfiguredKey.Display() + " (se cambia en ⋯ › Configuración › Recortes de pantalla)\n" +
+                "Vista previa: marca un archivo en el Explorador y pulsa Espacio (← → cambian de archivo, Intro lo abre)",
                 "Atajos de teclado", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 

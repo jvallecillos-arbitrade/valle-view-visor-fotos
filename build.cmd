@@ -13,6 +13,7 @@ if not exist app.ico (
   /resource:app.ico,VisorFotos.app.ico ^
   /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll ^
   /r:Microsoft.VisualBasic.dll /r:System.Xaml.dll ^
+  /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll ^
   /r:"%FW%\WPF\PresentationCore.dll" /r:"%FW%\WPF\WindowsBase.dll" ^
   src\*.cs || exit /b 1
 echo OK: bin\ValleView.exe

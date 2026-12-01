@@ -9,8 +9,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("ValleView")]
 [assembly: AssemblyProduct("ValleView")]
 [assembly: AssemblyDescription("Ver, anotar e imprimir fotos")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace VisorFotos
 {
@@ -35,6 +35,17 @@ namespace VisorFotos
             if (args.Any(a => a.Equals("/recortes", StringComparison.OrdinalIgnoreCase)))
             {
                 SnipHost.Run(args.Any(a => a.Equals("/aviso", StringComparison.OrdinalIgnoreCase)));
+                return;
+            }
+
+            // prueba: lee lo seleccionado en la ventana que esté delante (Explorador) y lo escribe en <carpeta>\explorador.txt
+            string probe = Environment.GetEnvironmentVariable("VISOR_TEST_EXPLORER");
+            if (!string.IsNullOrEmpty(probe)) { Tests.ProbeExplorer(probe); return; }
+
+            int pv = Array.FindIndex(args, a => a.Equals("/vistaprevia", StringComparison.OrdinalIgnoreCase));
+            if (pv >= 0)
+            {
+                if (pv + 1 < args.Length) QuickPreviewForm.RunStandalone(args[pv + 1]);
                 return;
             }
 
@@ -210,6 +221,31 @@ namespace VisorFotos
         }
 
         static CropForm pfCrop;
+
+        public static void ProbeExplorer(string dir)
+        {
+            var sb = new System.Text.StringBuilder();
+            try
+            {
+                // la ventana del Explorador más reciente, sin traerla delante
+                IntPtr fg = W.FindWindowEx(IntPtr.Zero, IntPtr.Zero, "CabinetWClass", null);
+                IntPtr fo = W.FocusOf(fg, false);
+                sb.AppendLine("ventana: " + W.ClassOf(fg) + "  lista con foco: " + ExplorerView.ListHasFocus(fg));
+                sb.AppendLine("foco: " + W.ClassOf(fo) + " < " + W.ClassOf(W.GetParent(fo)) + " < " + W.ClassOf(W.GetParent(W.GetParent(fo))));
+                var v = ExplorerView.From(fg);
+                if (v == null) sb.AppendLine("sin vista");
+                else
+                {
+                    sb.AppendLine("seleccionados: " + v.Selected.Count);
+                    foreach (var s in v.Selected) sb.AppendLine("  " + s);
+                    sb.AppendLine("en la carpeta: " + v.All.Count + "  primero: " + (v.All.Count > 0 ? v.All[0] : ""));
+                    v.Dispose();
+                }
+            }
+            catch (Exception ex) { sb.AppendLine(ex.ToString()); }
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "explorador.txt"), sb.ToString());
+        }
 
         static void AddDemoAnnots(ImageCanvas c)
         {
