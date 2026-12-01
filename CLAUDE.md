@@ -36,9 +36,10 @@ Con la variable `VISOR_TEST=<carpeta>` la app abre la foto que reciba como argum
 - `src/PrintForm.cs`: diálogo de impresión y `PagePreview`. Trabaja en milímetros. Al imprimir se resta el desplazamiento físico de la impresora (GetDeviceCaps PHYSICALOFFSET) para que la posición sea exacta desde el borde del papel.
 - `src/CropForm.cs`: recorte con proporciones fijas.
 - `src/ImageIO.cs`: carga con GDI+ y, como alternativa, WIC (WebP, HEIC…), orientación EXIF y guardado.
+- `src/Snip.cs`: recortes de pantalla. `ValleView.exe /recortes` se queda en segundo plano (icono junto al reloj, se arranca con Windows desde `HKCU\...\Run`, valor «ValleView Recortes»). Un gancho de teclado de bajo nivel en su propio hilo captura la tecla elegida (`snip.key`, por defecto Impr Pant) y se la quita a Windows, sin tocar su configuración. `SnipOverlay` oscurece la pantalla (en DPI por monitor) para arrastrar una zona o hacer clic en una ventana; `SnipToast` avisa abajo a la derecha y abre el recorte en una `MainForm` del mismo proceso. `KeyRecordForm` aprende la tecla pulsándola (`/aviso` la pregunta la primera vez). El instalador cierra este proceso antes de copiar el exe (evento `ValleView.Recortes.Salir`) y lo vuelve a arrancar.
 - `src/Installer.cs`: registro en Windows.
 - `src/Theme.cs`: tema oscuro e iconos de la fuente Segoe Fluent Icons.
-- `src/Settings.cs`: preferencias guardadas en `%APPDATA%\ValleView\config.txt` (si no existe, lee el de `%APPDATA%\VisorFotos`).
+- `src/Settings.cs`: preferencias guardadas en `%APPDATA%\ValleView\config.txt` (si no existe, lee el de `%APPDATA%\VisorFotos`). Al guardar vuelve a leer el archivo y solo aplica las claves cambiadas por el proceso, porque la ventana normal y la de recortes lo comparten.
 
 ## Notas
 

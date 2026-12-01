@@ -522,6 +522,35 @@ namespace VisorFotos
             }
             StyleSub(startView);
             config.DropDownItems.Add(startView);
+
+            var snip = new ToolStripMenuItem("Recortes de pantalla");
+            var snipOn = new ToolStripMenuItem("");
+            snipOn.Click += (s, e) =>
+            {
+                if (!SnipHost.Enabled && !Installer.IsInstalled)
+                {
+                    MessageBox.Show(this, "Para usar los recortes, instala primero " + Installer.AppName + " en este equipo (⋯ › Instalar en este equipo…).", Installer.AppName);
+                    return;
+                }
+                SnipHost.Enable(!SnipHost.Enabled);
+            };
+            var snipKey = new ToolStripMenuItem("Cambiar tecla de recorte…");
+            snipKey.Click += (s, e) => SnipHost.ChangeKeyFrom(this);
+            var snipFolder = new ToolStripMenuItem("Abrir carpeta de recortes");
+            snipFolder.Click += (s, e) =>
+            {
+                try { Directory.CreateDirectory(SnipHost.Folder); Process.Start("explorer.exe", "\"" + SnipHost.Folder + "\""); } catch { }
+            };
+            snip.DropDownItems.AddRange(new ToolStripItem[] { snipOn, snipKey, snipFolder });
+            snip.DropDownOpening += (s, e) =>
+            {
+                Settings.Load();
+                bool on = SnipHost.Enabled && Installer.IsInstalled;
+                snipOn.Text = "Recortar con " + SnipHost.ConfiguredKey.Display();
+                snipOn.Checked = on;
+            };
+            StyleSub(snip);
+            config.DropDownItems.Add(snip);
             StyleSub(config);
             menu.DropDownItems.Add(config);
             UpdateStartViewChecks();
@@ -1121,7 +1150,8 @@ namespace VisorFotos
                 "Herramientas: V mover · P lápiz · M resaltador · L línea · A flecha\n" +
                 "R rectángulo · E elipse · T texto · B borrador\n" +
                 "Deshacer: Ctrl+Z      Rehacer: Ctrl+Y\n" +
-                "Botón central del ratón: mover la foto con cualquier herramienta",
+                "Botón central del ratón: mover la foto con cualquier herramienta\n\n" +
+                "Recorte de pantalla: " + SnipHost.ConfiguredKey.Display() + " (se cambia en ⋯ › Configuración › Recortes de pantalla)",
                 "Atajos de teclado", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 

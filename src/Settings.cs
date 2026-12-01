@@ -18,16 +18,25 @@ namespace VisorFotos
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VisorFotos", "config.txt"); }
         }
 
+        // claves cambiadas en este proceso (la app de recortes y la ventana normal comparten el archivo)
+        static readonly Dictionary<string, string> changed = new Dictionary<string, string>();
+
         public static void Load()
+        {
+            values.Clear();
+            ReadInto(values, File.Exists(FilePath) ? FilePath : OldFilePath);
+            foreach (var kv in changed) values[kv.Key] = kv.Value;
+        }
+
+        static void ReadInto(Dictionary<string, string> d, string path)
         {
             try
             {
-                string path = File.Exists(FilePath) ? FilePath : OldFilePath;
                 if (!File.Exists(path)) return;
                 foreach (var line in File.ReadAllLines(path))
                 {
                     int i = line.IndexOf('=');
-                    if (i > 0) values[line.Substring(0, i)] = line.Substring(i + 1);
+                    if (i > 0) d[line.Substring(0, i)] = line.Substring(i + 1);
                 }
             }
             catch { }
@@ -37,6 +46,8 @@ namespace VisorFotos
         {
             try
             {
+                // vuelve a leer el archivo para no pisar lo que haya guardado el otro proceso
+                Load();
                 Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
                 var lines = new List<string>();
                 foreach (var kv in values) lines.Add(kv.Key + "=" + kv.Value);
@@ -49,7 +60,7 @@ namespace VisorFotos
         {
             string v; return values.TryGetValue(key, out v) ? v : def;
         }
-        public static void Set(string key, string v) { values[key] = v ?? ""; }
+        public static void Set(string key, string v) { values[key] = v ?? ""; changed[key] = v ?? ""; }
 
         public static int GetInt(string key, int def)
         {

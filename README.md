@@ -4,6 +4,10 @@ Visor de fotos para Windows: ver, anotar e imprimir con recorte, tamaño exacto 
 
 ## Instalar en un PC nuevo
 
+La forma rápida: descarga `ValleView.exe` de la última versión en **Releases**, ábrelo y responde **Sí** cuando pregunte si quieres instalarlo.
+
+Para compilarlo tú:
+
 1. Descarga el repositorio (botón **Code → Download ZIP**) y descomprímelo.
 2. Haz doble clic en `build.cmd`. Compila la app con lo que ya trae Windows.
 3. Abre `bin\ValleView.exe` y responde **Sí** cuando pregunte si quieres instalarla.
@@ -14,6 +18,7 @@ Para que las fotos se abran siempre con ella: clic derecho en una foto → **Abr
 
 - Navegar por las fotos de la carpeta, zoom, giro, pantalla completa y arrastrar y soltar.
 - Anotaciones: lápiz, resaltador, línea, flecha, rectángulo, elipse, texto y borrador, con deshacer.
+- Recortes de pantalla: con **Impr Pant** (u otra tecla que elijas) se oscurece la pantalla, arrastras una zona o haces clic en una ventana, y el recorte se copia al portapapeles y se guarda en `Imágenes\Recortes`. El aviso de abajo a la derecha lo abre en ValleView para anotarlo. Se configura en ⋯ › Configuración › Recortes de pantalla o en el icono junto al reloj.
 - Impresión: elegir impresora, papel y orientación; recortar con proporciones fijas; tamaños predefinidos (10×15, 13×18, carné…) o en cm; posición numérica, con botones de alineación o arrastrando; zona no imprimible marcada; aviso de resolución; marcas de corte.
 
 Detalles técnicos en [CLAUDE.md](CLAUDE.md).

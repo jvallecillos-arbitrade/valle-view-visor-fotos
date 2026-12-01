@@ -69,6 +69,9 @@ namespace VisorFotos
         public static void Install()
         {
             Directory.CreateDirectory(InstallDir);
+            // los recortes corren en segundo plano con el exe instalado: hay que cerrarlos para poder sustituirlo
+            bool firstSnip = !Settings.GetBool("snip.welcomed", false);
+            SnipHost.StopRunning();
             if (!RunningInstalled) File.Copy(Application.ExecutablePath, InstalledExe, true);
             string exe = InstalledExe;
             string open = "\"" + exe + "\" \"%1\"";
@@ -134,6 +137,13 @@ namespace VisorFotos
             CreateShortcut(DesktopLink, exe);
             RemoveOldInstall();
             SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
+
+            if (SnipHost.Enabled)
+            {
+                SnipHost.SetAutostart(true);
+                if (firstSnip) { Settings.SetBool("snip.welcomed", true); Settings.Save(); }
+                SnipHost.StartProcess(firstSnip);
+            }
         }
 
         // Quita los accesos directos, el registro y la carpeta de la versión llamada «Visor de Fotos»
@@ -174,6 +184,8 @@ namespace VisorFotos
 
         public static void Uninstall()
         {
+            SnipHost.StopRunning();
+            SnipHost.SetAutostart(false);
             RemoveRegistration(AppName, Id, ExeName, true);
             RemoveOldInstall();
             SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);

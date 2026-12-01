@@ -9,8 +9,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("ValleView")]
 [assembly: AssemblyProduct("ValleView")]
 [assembly: AssemblyDescription("Ver, anotar e imprimir fotos")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace VisorFotos
 {
@@ -31,6 +31,12 @@ namespace VisorFotos
                     if (s != null) AppIcon = new Icon(s);
             }
             catch { }
+
+            if (args.Any(a => a.Equals("/recortes", StringComparison.OrdinalIgnoreCase)))
+            {
+                SnipHost.Run(args.Any(a => a.Equals("/aviso", StringComparison.OrdinalIgnoreCase)));
+                return;
+            }
 
             bool print = args.Any(a => a.Equals("/print", StringComparison.OrdinalIgnoreCase));
             if (args.Any(a => a.Equals("/install", StringComparison.OrdinalIgnoreCase)))
