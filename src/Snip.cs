@@ -89,7 +89,7 @@ namespace VisorFotos
         const int WH_KEYBOARD_LL = 13;
         static readonly IntPtr Mine = new IntPtr(0x56564B48); // marca las pulsaciones que inyecta este gancho
 
-        public SnipKey Key;
+        public SnipKey Key, Key2;
         public volatile bool Recording;
         public volatile bool Paused;
         public event Action Fired;
@@ -176,7 +176,7 @@ namespace VisorFotos
                             if (h != null) Post(() => h(cur));
                             return new IntPtr(1);
                         }
-                        if (!Key.IsEmpty && cur.Same(Key))
+                        if ((!Key.IsEmpty && cur.Same(Key)) || (!Key2.IsEmpty && cur.Same(Key2)))
                         {
                             swallowVk = vk;
                             MaskWin(cur);
@@ -212,6 +212,7 @@ namespace VisorFotos
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
         public static SnipHost Current;
+        static readonly SnipKey WinShiftS = new SnipKey { Vk = 0x53, Shift = true, Win = true };
 
         readonly Control invoker;
         readonly NotifyIcon icon;
@@ -308,6 +309,8 @@ namespace VisorFotos
             key = ConfiguredKey;
             hook = new KeyHook(invoker);
             hook.Key = key;
+            // muchos teclados con tecla de recorte envían Win+Mayús+S: también se recoge
+            hook.Key2 = WinShiftS;
             hook.Fired += TakeSnip;
             hook.Start();
 
@@ -354,6 +357,7 @@ namespace VisorFotos
             string k = key.Display();
             snipItem.Text = "Recortar ahora";
             snipItem.ShortcutKeyDisplayString = k;
+            if (!key.Same(WinShiftS)) k += " o Win+Mayús+S";
             string tip = Installer.AppName + " · recortes con " + k;
             icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
         }
