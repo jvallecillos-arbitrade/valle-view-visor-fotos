@@ -34,6 +34,7 @@ namespace VisorFotos
                     if (s != null) AppIcon = new Icon(s);
             }
             catch (Exception ex) { Log.Error("Cargar el icono", ex); }
+            Installer.CleanAside();
 
             if (background)
             {
@@ -53,6 +54,10 @@ namespace VisorFotos
             string hookTest = Environment.GetEnvironmentVariable("VISOR_TEST_HOOK");
             if (!string.IsNullOrEmpty(hookTest)) { Tests.Hook(hookTest); return; }
 
+            // prueba: lee <carpeta>\release.json (si está), consulta GitHub, descarga sin instalar y captura la ventana con una versión disponible
+            string updTest = Environment.GetEnvironmentVariable("VISOR_TEST_UPDATE");
+            if (!string.IsNullOrEmpty(updTest)) { Tests.Update(updTest); return; }
+
             // prueba: pantalla de recorte (con lupa y última zona) sobre la foto dada, cuenta atrás y limpieza de recortes antiguos
             string snipTest = Environment.GetEnvironmentVariable("VISOR_TEST_SNIP");
             if (!string.IsNullOrEmpty(snipTest)) { Tests.Snip(snipTest, args.FirstOrDefault(a => !a.StartsWith("/"))); return; }
@@ -67,7 +72,15 @@ namespace VisorFotos
             bool print = args.Any(a => a.Equals("/print", StringComparison.OrdinalIgnoreCase));
             if (args.Any(a => a.Equals("/install", StringComparison.OrdinalIgnoreCase)))
             {
-                Installer.Install();
+                try { Installer.Install(); }
+                catch (Exception ex)
+                {
+                    Log.Error("Instalar", ex);
+                    MessageBox.Show("No se pudo instalar " + Installer.AppName + ":\n" + ex.Message, Installer.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+                // tras una actualización desde la propia app: se enseñan las novedades
+                if (args.Any(a => a.Equals("/novedades", StringComparison.OrdinalIgnoreCase))) AboutForm.ShowIfJustUpdated(null);
                 return;
             }
             if (args.Any(a => a.Equals("/uninstall", StringComparison.OrdinalIgnoreCase)))
@@ -341,6 +354,49 @@ namespace VisorFotos
             }
             catch (Exception ex) { log.AppendLine(ex.ToString()); }
             File.WriteAllText(Path.Combine(dir, "recortes.txt"), log.ToString());
+        }
+
+        public static void Update(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            var sb = new System.Text.StringBuilder();
+            Updater.Info sample = null;
+            try
+            {
+                string json = Path.Combine(dir, "release.json");
+                if (File.Exists(json))
+                {
+                    sample = Updater.Parse(File.ReadAllText(json));
+                    sb.AppendLine("json: " + sample.Version + " | " + sample.Title + " | " + sample.ExeUrl + " | " + sample.Size + " bytes");
+                }
+            }
+            catch (Exception ex) { sb.AppendLine("json: " + ex.Message); }
+            try
+            {
+                var live = Updater.Latest();
+                sb.AppendLine("GitHub: " + live.Version + " | " + live.ExeUrl);
+                sb.AppendLine("más nueva que esta: " + Updater.IsNewer(live.Version, Log.Version));
+                if (live.ExeUrl != null)
+                {
+                    string f = Updater.Download(live, null);
+                    sb.AppendLine("descargada y comprobada: " + f + " (" + new FileInfo(f).Length + " bytes)");
+                    File.Delete(f);
+                }
+            }
+            catch (Exception ex) { sb.AppendLine("GitHub: " + ex.GetType().Name + ": " + ex.Message); }
+            if (sample != null)
+            {
+                // la ventana como si esa versión fuera nueva
+                sample.Version = "9.9.0";
+                var f = new AboutForm(null, sample, false);
+                f.StartPosition = FormStartPosition.Manual;
+                f.Location = new Point(-5000, -5000);
+                f.Show();
+                Application.DoEvents();
+                Shot(f, Path.Combine(dir, "acerca-disponible.png"));
+                f.Close();
+            }
+            File.WriteAllText(Path.Combine(dir, "actualizacion.txt"), sb.ToString());
         }
 
         public static void Hook(string dir)

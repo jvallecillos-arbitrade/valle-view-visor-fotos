@@ -82,7 +82,7 @@ namespace VisorFotos
                 Log.Info("Actualización de la " + before + " a la " + Log.Version + ".");
             }
             SnipHost.StopRunning();
-            if (!RunningInstalled) File.Copy(Application.ExecutablePath, InstalledExe, true);
+            if (!RunningInstalled) CopyExe(Application.ExecutablePath, InstalledExe);
             string exe = InstalledExe;
             string open = "\"" + exe + "\" \"%1\"";
             string print = "\"" + exe + "\" /print \"%1\"";
@@ -155,6 +155,31 @@ namespace VisorFotos
                 SnipHost.StartProcess(firstSnip);
             }
             Log.Info("Instalación terminada.");
+        }
+
+        // Copia el exe nuevo encima del instalado. Si el instalado está abierto (una ventana de ValleView),
+        // Windows no deja sobrescribirlo pero sí cambiarle el nombre: se aparta y se borra en otro arranque.
+        static void CopyExe(string src, string dst)
+        {
+            try { File.Copy(src, dst, true); return; }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            string aside = dst + ".anterior-" + DateTime.Now.ToString("yyyyMMddHHmmss");
+            File.Move(dst, aside);
+            File.Copy(src, dst, true);
+            Log.Info("El ValleView instalado estaba abierto: se apartó como " + Path.GetFileName(aside) + " y se copió el nuevo.");
+        }
+
+        // borra los exe apartados por CopyExe que ya no estén en uso
+        public static void CleanAside()
+        {
+            try
+            {
+                if (!Directory.Exists(InstallDir)) return;
+                foreach (var f in Directory.GetFiles(InstallDir, ExeName + ".anterior-*"))
+                    try { File.Delete(f); } catch { } // sigue abierto: se intentará la próxima vez
+            }
+            catch { }
         }
 
         // Quita los accesos directos, el registro y la carpeta de la versión llamada «Visor de Fotos»

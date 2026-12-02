@@ -617,6 +617,10 @@ namespace VisorFotos
             StyleSub(preview);
             config.DropDownItems.Add(preview);
             config.DropDownItems.Add(new ToolStripSeparator());
+            var autoUpd = new ToolStripMenuItem("Avisar de versiones nuevas (una vez al día)");
+            autoUpd.Click += (s, e) => { Settings.Load(); Settings.SetBool("update.auto", !Updater.Auto); Settings.Save(); };
+            config.DropDownItems.Add(autoUpd);
+            config.DropDownOpening += (s, e) => { Settings.Load(); autoUpd.Checked = Updater.Auto; };
             var logItem = new ToolStripMenuItem("Abrir el registro de errores");
             logItem.Click += (s, e) => Log.OpenFile();
             config.DropDownItems.Add(logItem);
@@ -626,6 +630,7 @@ namespace VisorFotos
 
             AddMenu(Installer.IsInstalled ? "Usar como visor predeterminado…" : "Instalar en este equipo…", "", InstallerMenu);
             AddMenu("Atajos de teclado", "F1", ShowHelp);
+            AddMenu("Buscar actualizaciones…", "", () => AboutForm.ShowCheck(this, null));
             AddMenu("Acerca de " + Installer.AppName + " y novedades", "", () => AboutForm.ShowFor(this));
         }
 

@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace VisorFotos
@@ -22,7 +23,9 @@ namespace VisorFotos
                 "Repetir la última zona: R al elegir la zona, o desde el icono junto al reloj.",
                 "Lupa junto al cursor con las coordenadas y el color del píxel. L la oculta y las flechas mueven el cursor un píxel.",
                 "Se puede elegir la carpeta de los recortes, no guardarlos (solo se copian) o mandar a la papelera los de más de 7, 30 o 90 días.",
-                "Esta ventana, con la versión instalada y las novedades."
+                "Esta ventana, con la versión instalada y las novedades. Después de actualizar se abre sola una vez.",
+                "Buscar actualizaciones: botón aquí y en el icono junto al reloj, y aviso automático una vez al día. La versión nueva se descarga e instala sin ir a la web.",
+                "Se puede actualizar aunque haya una ventana de ValleView abierta."
             } },
             new Entry { Version = "1.3.0", Date = "2 de diciembre de 2026", Title = "PSD, registro de errores y mejoras", Items = new[] {
                 "La vista previa enseña los PSD de Photoshop y los archivos de Illustrator a tamaño completo.",
@@ -97,7 +100,139 @@ namespace VisorFotos
             }
         }
 
-        internal AboutForm(string updatedFrom)
+        // ---------- buscar e instalar versiones nuevas ----------
+
+        Panel box, list;
+        Label status;
+        Button action;
+        int boxW;
+        string mine, updatedFrom;
+        Changelog.Entry available; // la versión nueva encontrada, para enseñarla arriba de la lista
+
+        void SetAction(string text, bool primary, Action click)
+        {
+            if (action != null) { box.Controls.Remove(action); action.Dispose(); action = null; }
+            if (text == null) return;
+            action = Theme.MakeButton(text, primary);
+            action.SetBounds(boxW - Theme.S(14) - Theme.S(190), Theme.S(15), Theme.S(190), Theme.S(34));
+            action.Click += (s, e) => click();
+            box.Controls.Add(action);
+        }
+
+        void SetStatus(string text, Color c)
+        {
+            status.Text = text;
+            status.ForeColor = c;
+        }
+
+        void CheckNow()
+        {
+            SetStatus("Buscando en GitHub…", Theme.TextDim);
+            if (action != null) action.Enabled = false;
+            Updater.CheckAsync(this, (info, err) =>
+            {
+                if (IsDisposed) return;
+                if (err != null)
+                {
+                    SetStatus("No se pudo comprobar: " + err.Message, Theme.Warn);
+                    SetAction("Reintentar", false, CheckNow);
+                }
+                else if (info == null)
+                {
+                    SetStatus("Tienes la última versión.", Theme.Accent);
+                    SetAction(null, false, null);
+                }
+                else ShowAvailable(info);
+            });
+        }
+
+        void ShowAvailable(Updater.Info info)
+        {
+            SetStatus("Hay una versión nueva: la " + info.Version + ".", Theme.Warn);
+            SetAction("Instalar la " + info.Version, true, () => DownloadAndInstall(info));
+            available = new Changelog.Entry
+            {
+                // «ValleView 1.5.0 · Algo» → «Algo»
+                Version = info.Version, Title = System.Text.RegularExpressions.Regex.Replace(info.Title ?? "", @"^\s*ValleView\s+v?[\d.]+\s*", "").Trim(' ', '·'),
+                Date = "Disponible para instalar", Items = NotesToItems(info.Notes)
+            };
+            if (list != null) Refill();
+        }
+
+        void Refill()
+        {
+            list.SuspendLayout();
+            foreach (Control c in new System.Collections.Generic.List<Control>(list.Controls.Cast<Control>())) { list.Controls.Remove(c); c.Dispose(); }
+            FillChangelog(list, boxW - SystemInformation.VerticalScrollBarWidth - Theme.S(8), mine, updatedFrom, available);
+            list.ResumeLayout();
+        }
+
+        // las líneas «- …» de las notas de GitHub, sin las marcas de negrita
+        static string[] NotesToItems(string notes)
+        {
+            var items = new System.Collections.Generic.List<string>();
+            foreach (var raw in (notes ?? "").Replace("\r", "").Split('\n'))
+            {
+                string l = raw.Trim();
+                if (l.StartsWith("- ") || l.StartsWith("* ")) items.Add(l.Substring(2).Replace("**", "").Trim());
+            }
+            if (items.Count == 0) items.Add("Las novedades están en la página de la versión en GitHub.");
+            return items.ToArray();
+        }
+
+        void DownloadAndInstall(Updater.Info info)
+        {
+            if (action != null) action.Enabled = false;
+            SetStatus("Descargando la " + info.Version + "…", Theme.TextDim);
+            var t = new System.Threading.Thread(() =>
+            {
+                string file = null; Exception err = null;
+                try
+                {
+                    file = Updater.Download(info, pct =>
+                    {
+                        try { BeginInvoke(new Action(() => { if (!IsDisposed) status.Text = "Descargando la " + info.Version + "… " + pct + " %"; })); } catch { }
+                    });
+                }
+                catch (Exception ex) { err = ex; Log.Error("Descargar la " + info.Version, ex); }
+                try
+                {
+                    BeginInvoke(new Action(() =>
+                    {
+                        if (IsDisposed) return;
+                        if (err != null)
+                        {
+                            SetStatus("No se pudo descargar: " + err.Message, Theme.Warn);
+                            SetAction("Reintentar", true, () => DownloadAndInstall(info));
+                            return;
+                        }
+                        SetStatus("Instalando…", Theme.TextDim);
+                        try { Updater.RunInstaller(file); Close(); }
+                        catch (Exception ex)
+                        {
+                            Log.Error("Lanzar la instalación", ex);
+                            SetStatus("No se pudo instalar: " + ex.Message, Theme.Warn);
+                            SetAction("Reintentar", true, () => DownloadAndInstall(info));
+                        }
+                    }));
+                }
+                catch { }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        public static void ShowCheck(IWin32Window owner, Updater.Info known)
+        {
+            using (var f = new AboutForm(null, known, known == null))
+            {
+                if (owner != null) f.ShowDialog(owner); else f.ShowDialog();
+            }
+        }
+
+        internal AboutForm(string updatedFrom) : this(updatedFrom, null, false) { }
+
+        internal AboutForm(string updatedFrom, Updater.Info known, bool checkNow)
         {
             Text = updatedFrom != null ? Installer.AppName + " · Novedades" : "Acerca de " + Installer.AppName;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -158,13 +293,17 @@ namespace VisorFotos
                 line2 = "Este archivo es la " + mine + (Newer(mine, inst) ? ": más nueva que la instalada." : ": más antigua que la instalada.");
                 c2 = Theme.Warn;
             }
+            this.box = box;
+            boxW = W;
             box.Controls.Add(new Label { Text = line1, Font = Theme.UITitle ?? Theme.UIBold, AutoSize = true, Location = new Point(Theme.S(14), Theme.S(10)) });
-            box.Controls.Add(new Label { Text = line2, ForeColor = c2, AutoSize = true, Location = new Point(Theme.S(14), Theme.S(36)) });
-            if (updatedFrom == null && inst != "" && inst != mine && Newer(mine, inst))
+            status = new Label
             {
-                var upd = Theme.MakeButton("Actualizar", true);
-                upd.SetBounds(W - Theme.S(14) - Theme.S(110), Theme.S(15), Theme.S(110), Theme.S(34));
-                upd.Click += (s, e) =>
+                Text = line2, ForeColor = c2, AutoSize = false, AutoEllipsis = true, UseMnemonic = false,
+                Location = new Point(Theme.S(14), Theme.S(36)), Size = new Size(W - Theme.S(14) - Theme.S(206), Theme.S(22))
+            };
+            box.Controls.Add(status);
+            if (updatedFrom == null && inst != "" && inst != mine && Newer(mine, inst))
+                SetAction("Actualizar", true, () =>
                 {
                     try
                     {
@@ -173,9 +312,13 @@ namespace VisorFotos
                         MessageBox.Show(this, "Actualizado a la " + mine + ".", Installer.AppName);
                         Close();
                     }
-                    catch (Exception ex) { MessageBox.Show(this, "No se pudo actualizar (¿está abierto?):\n" + ex.Message, Installer.AppName); }
-                };
-                box.Controls.Add(upd);
+                    catch (Exception ex) { MessageBox.Show(this, "No se pudo actualizar:\n" + ex.Message, Installer.AppName); }
+                });
+            else if (known != null) ShowAvailable(known);
+            else if (updatedFrom == null)
+            {
+                SetAction("Buscar actualizaciones", false, CheckNow);
+                if (checkNow) Shown += (s, e) => CheckNow();
             }
             y += box.Height + Theme.S(20);
 
@@ -189,7 +332,10 @@ namespace VisorFotos
                 AutoScroll = true, BackColor = Theme.Bg
             };
             Controls.Add(list);
-            FillChangelog(list, W - SystemInformation.VerticalScrollBarWidth - Theme.S(8), mine, updatedFrom);
+            this.list = list;
+            this.mine = mine;
+            this.updatedFrom = updatedFrom;
+            FillChangelog(list, W - SystemInformation.VerticalScrollBarWidth - Theme.S(8), mine, updatedFrom, available);
 
             // --- botones ---
             var web = Theme.MakeButton("Todas las versiones en GitHub", false);
@@ -210,11 +356,28 @@ namespace VisorFotos
             CancelButton = close;
         }
 
-        static void FillChangelog(Panel list, int width, string mine, string updatedFrom)
+        static void FillChangelog(Panel list, int width, string mine, string updatedFrom, Changelog.Entry available)
         {
             int y = 0;
-            foreach (var e in Changelog.All)
+            var entries = new System.Collections.Generic.List<Changelog.Entry>();
+            if (available != null) entries.Add(available);
+            entries.AddRange(Changelog.All);
+            foreach (var e in entries)
             {
+                if (e == available)
+                {
+                    // la versión que se puede instalar, arriba y destacada
+                    list.Controls.Add(new Label
+                    {
+                        Text = e.Version + (e.Title != "" ? "  ·  " + e.Title : "") + "   (disponible)",
+                        Font = Theme.UIBold, ForeColor = Theme.Warn, AutoSize = true, Location = new Point(0, y)
+                    });
+                    y += Theme.S(22);
+                    list.Controls.Add(new Label { Text = e.Date, ForeColor = Theme.TextDim, Font = Theme.UISmall ?? Theme.UI, AutoSize = true, Location = new Point(0, y) });
+                    y += Theme.S(22);
+                    y = AddItems(list, e.Items, width, y) + Theme.S(16);
+                    continue;
+                }
                 bool current = e.Version == mine;
                 // tras actualizar, se marcan todas las versiones nuevas desde la que había
                 bool fresh = updatedFrom != null && (updatedFrom == "" ? current : Newer(e.Version, updatedFrom) && !Newer(e.Version, mine));
@@ -228,22 +391,27 @@ namespace VisorFotos
                 y += Theme.S(22);
                 list.Controls.Add(new Label { Text = e.Date, ForeColor = Theme.TextDim, Font = Theme.UISmall ?? Theme.UI, AutoSize = true, Location = new Point(0, y) });
                 y += Theme.S(22);
-                foreach (var it in e.Items)
-                {
-                    var bullet = new Label { Text = "•", ForeColor = Theme.TextDim, AutoSize = true, Location = new Point(Theme.S(4), y) };
-                    var text = new Label
-                    {
-                        Text = it, AutoSize = true, UseMnemonic = false,
-                        MaximumSize = new Size(width - Theme.S(20), 0),
-                        Location = new Point(Theme.S(20), y)
-                    };
-                    list.Controls.Add(bullet);
-                    list.Controls.Add(text);
-                    y += TextRenderer.MeasureText(it, Theme.UI, new Size(width - Theme.S(20), 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + Theme.S(6);
-                }
-                y += Theme.S(16);
+                y = AddItems(list, e.Items, width, y) + Theme.S(16);
             }
             list.Controls.Add(new Label { Location = new Point(0, y), Size = new Size(1, 1) });
+        }
+
+        static int AddItems(Panel list, string[] items, int width, int y)
+        {
+            foreach (var it in items)
+            {
+                var bullet = new Label { Text = "•", ForeColor = Theme.TextDim, AutoSize = true, Location = new Point(Theme.S(4), y) };
+                var text = new Label
+                {
+                    Text = it, AutoSize = true, UseMnemonic = false,
+                    MaximumSize = new Size(width - Theme.S(20), 0),
+                    Location = new Point(Theme.S(20), y)
+                };
+                list.Controls.Add(bullet);
+                list.Controls.Add(text);
+                y += TextRenderer.MeasureText(it, Theme.UI, new Size(width - Theme.S(20), 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + Theme.S(6);
+            }
+            return y;
         }
 
         [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]

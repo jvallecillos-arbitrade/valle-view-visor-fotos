@@ -534,6 +534,7 @@ namespace VisorFotos
             previewToggle = MenuItem(menu, "Vista previa con Espacio en el Explorador", () => Toggle("preview.enabled"));
             MenuItem(menu, "Cambiar tecla de recorte…", () => ChangeKey(false));
             menu.Items.Add(new ToolStripSeparator());
+            MenuItem(menu, "Buscar actualizaciones…", () => AboutForm.ShowCheck(null, null));
             MenuItem(menu, "Acerca de " + Installer.AppName + " y novedades", () => AboutForm.ShowFor(null));
 
             icon = new NotifyIcon();
@@ -591,6 +592,34 @@ namespace VisorFotos
                 ThreadPool.QueueUserWorkItem(_ => CleanOld());
             };
             cleaner.Start();
+
+            // versiones nuevas: se mira 2 minutos después de arrancar y luego cada hora si toca (una vez al día)
+            updates = new System.Windows.Forms.Timer { Interval = 2 * 60 * 1000 };
+            updates.Tick += (s, e) => { updates.Interval = 60 * 60 * 1000; CheckUpdates(); };
+            updates.Start();
+            icon.BalloonTipClicked += (s, e) => { if (balloonUpdate != null) { var u = balloonUpdate; balloonUpdate = null; AboutForm.ShowCheck(null, u); } };
+            icon.BalloonTipClosed += (s, e) => balloonUpdate = null;
+        }
+
+        readonly System.Windows.Forms.Timer updates;
+        Updater.Info balloonUpdate;   // la versión nueva del último aviso (al pulsarlo se abre la ventana para instalarla)
+
+        void CheckUpdates()
+        {
+            Settings.Load();
+            if (!Updater.Due) return;
+            Updater.CheckAsync(invoker, (info, err) =>
+            {
+                if (info == null) return;
+                balloonUpdate = info;
+                try
+                {
+                    icon.ShowBalloonTip(15000, "Hay una versión nueva de " + Installer.AppName,
+                        "La " + info.Version + " ya está disponible (tienes la " + Log.Version + "). Pulsa aquí para ver qué trae e instalarla.",
+                        ToolTipIcon.Info);
+                }
+                catch { }
+            });
         }
 
         readonly System.Windows.Forms.Timer cleaner;
@@ -718,6 +747,7 @@ namespace VisorFotos
         {
             watchdog.Stop();
             cleaner.Stop();
+            updates.Stop();
             SystemEvents.SessionSwitch -= sessionSwitch;
             SystemEvents.PowerModeChanged -= powerChanged;
             hook.Stop();
