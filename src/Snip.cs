@@ -89,12 +89,12 @@ namespace VisorFotos
         const int WH_KEYBOARD_LL = 13;
         static readonly IntPtr Mine = new IntPtr(0x56564B48); // marca las pulsaciones que inyecta este gancho
 
-        public SnipKey Key, Key2;
+        public SnipKey Key, Key2, KeyDelayed;
         public volatile bool Recording;
         public volatile bool Paused;
         public volatile bool SpacePreview;   // Espacio en el Explorador abre la vista previa
         public IntPtr PreviewWindow;          // ventana de vista previa abierta (sus teclas también pasan por aquí)
-        public event Action Fired;
+        public event Action<int> Fired;   // 0: recorte ahora; 1: recorte con cuenta atrás
         public event Action<SnipKey> Recorded;
         public event Action<IntPtr> ExplorerSpace;
         public event Action<int> PreviewKey;
@@ -256,12 +256,14 @@ namespace VisorFotos
                         }
                         if (vk != 0x20 && ((vk >= 0x30 && vk <= 0x5A) || (vk >= 0x60 && vk <= 0x6F) || (vk >= 0xBA && vk <= 0xE2)))
                             lastTyped = Environment.TickCount;
-                        if ((!Key.IsEmpty && cur.Same(Key)) || (!Key2.IsEmpty && cur.Same(Key2)))
+                        int which = (!Key.IsEmpty && cur.Same(Key)) || (!Key2.IsEmpty && cur.Same(Key2)) ? 0
+                                  : (!KeyDelayed.IsEmpty && cur.Same(KeyDelayed)) ? 1 : -1;
+                        if (which >= 0)
                         {
                             swallowVk = vk;
                             MaskWin(cur);
                             var h = Fired;
-                            if (h != null) Post(() => h());
+                            if (h != null) Post(() => h(which));
                             return new IntPtr(1);
                         }
                     }
@@ -306,6 +308,15 @@ namespace VisorFotos
 
         // ---------- control desde fuera ----------
 
+        // la tecla de recorte con Mayús: recorte dentro de 3 segundos (si la tecla ya lleva Mayús, no hay)
+        public static SnipKey DelayedKey(SnipKey k)
+        {
+            if (k.IsEmpty || k.Shift) return new SnipKey();
+            var d = k;
+            d.Shift = true;
+            return d.Same(WinShiftS) ? new SnipKey() : d;
+        }
+
         // si se guardó Win+Mayús+S (que ya se recoge siempre), la tecla propia vuelve a ser Impr Pant
         public static SnipKey ConfiguredKey
         {
@@ -319,9 +330,75 @@ namespace VisorFotos
         // el proceso en segundo plano hace falta si están activos los recortes o la vista previa
         public static bool ShouldRun { get { return Enabled || QuickPreview.Enabled; } }
 
-        public static string Folder
+        public static string DefaultFolder
         {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Recortes"); }
+        }
+
+        // carpeta donde se guardan los recortes (snip.folder; si no hay, Imágenes\Recortes)
+        public static string Folder
+        {
+            get
+            {
+                string f = Settings.Get("snip.folder", "");
+                return string.IsNullOrEmpty(f) ? DefaultFolder : f;
+            }
+        }
+
+        // si se guarda cada recorte en la carpeta o solo se copia al portapapeles
+        public static bool SaveToFolder { get { return Settings.GetBool("snip.save", true); } }
+        // los recortes de más de estos días van a la papelera (0: nunca)
+        public static int KeepDays { get { return Math.Max(0, Settings.GetInt("snip.keepDays", 0)); } }
+        // lupa junto al cursor al elegir la zona
+        public static bool Magnifier { get { return Settings.GetBool("snip.magnifier", true); } }
+
+        // recortes que no se guardan en la carpeta: se dejan aquí para poder abrirlos y anotarlos
+        static string TempFolder { get { return Path.Combine(Path.GetTempPath(), "ValleView Recortes"); } }
+
+        // la última zona recortada, en coordenadas de pantalla
+        public static Rectangle LastZone
+        {
+            get
+            {
+                var p = Settings.Get("snip.last", "").Split(',');
+                int x, y, w, h;
+                if (p.Length == 4 && int.TryParse(p[0], out x) && int.TryParse(p[1], out y) && int.TryParse(p[2], out w) && int.TryParse(p[3], out h) && w > 2 && h > 2)
+                    return new Rectangle(x, y, w, h);
+                return Rectangle.Empty;
+            }
+            set
+            {
+                Settings.Set("snip.last", value.X + "," + value.Y + "," + value.Width + "," + value.Height);
+                Settings.Save();
+            }
+        }
+
+        // manda a la papelera los recortes antiguos (solo los «Recorte ….png» que crea la app) y vacía los temporales
+        public static int CleanOld()
+        {
+            int n = 0;
+            try
+            {
+                n = CleanFolder(Folder, KeepDays);
+                if (Directory.Exists(TempFolder))
+                    foreach (var f in Directory.GetFiles(TempFolder, "Recorte *.png"))
+                        if (File.GetLastWriteTime(f) < DateTime.Now.AddDays(-1)) try { File.Delete(f); } catch { }
+            }
+            catch (Exception ex) { Log.Error("Borrar los recortes antiguos", ex); }
+            return n;
+        }
+
+        internal static int CleanFolder(string folder, int days)
+        {
+            if (days <= 0 || !Directory.Exists(folder)) return 0;
+            var old = new List<string>();
+            DateTime limit = DateTime.Now.AddDays(-days);
+            foreach (var f in Directory.GetFiles(folder, "Recorte *.png"))
+                if (File.GetLastWriteTime(f) < limit) old.Add(f);
+            if (old.Count == 0) return 0;
+            Native.Recycle(old);
+            Log.Info(old.Count + " recortes de más de " + days + " días enviados a la papelera.");
+            return old.Count;
         }
 
         public static bool IsRunning
@@ -403,7 +480,7 @@ namespace VisorFotos
 
             key = ConfiguredKey;
             hook = new KeyHook(invoker);
-            hook.Fired += TakeSnip;
+            hook.Fired += which => { if (which == 1) SnipIn(3); else TakeSnip(); };
             preview = new QuickPreview(p => OpenEditor(p));
             preview.WindowChanged += h2 => hook.PreviewWindow = h2;
             hook.ExplorerSpace += preview.FromExplorer;
@@ -416,6 +493,9 @@ namespace VisorFotos
             menu.Font = Theme.UI;
             snipItem = MenuItem(menu, "", TakeSnip);
             snipItem.Font = Theme.UIBold;
+            delayItem = MenuItem(menu, "Recortar dentro de 3 segundos", () => SnipIn(3));
+            MenuItem(menu, "Recortar dentro de 5 segundos", () => SnipIn(5));
+            repeatItem = MenuItem(menu, "Repetir la última zona", () => Later(250, RepeatLast));
             MenuItem(menu, "Abrir carpeta de recortes", OpenFolder);
             MenuItem(menu, "Abrir " + Installer.AppName, () => OpenEditor(null));
             menu.Items.Add(new ToolStripSeparator());
@@ -427,6 +507,11 @@ namespace VisorFotos
             icon.Icon = Program.AppIcon ?? SystemIcons.Application;
             icon.ContextMenuStrip = menu;
             icon.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) TakeSnip(); };
+            menu.Opening += (s, e) =>
+            {
+                Settings.Load();
+                repeatItem.Enabled = Enabled && !LastZone.IsEmpty;
+            };
             ApplyOptions();
             hook.Start();
             if (hook.Installed) Log.Info("Gancho de teclado puesto. Recortes: " + (Enabled ? key.Display() : "no") + ". Vista previa: " + (QuickPreview.Enabled ? "sí" : "no") + ".");
@@ -463,6 +548,48 @@ namespace VisorFotos
             var ql = new System.Windows.Forms.Timer { Interval = 45000 };
             ql.Tick += (s, e) => { ql.Dispose(); WarnQuickLook(); };
             ql.Start();
+
+            // recortes antiguos: un minuto después de arrancar y luego cada 6 horas
+            cleaner = new System.Windows.Forms.Timer { Interval = 60 * 1000 };
+            cleaner.Tick += (s, e) =>
+            {
+                cleaner.Interval = 6 * 60 * 60 * 1000;
+                Settings.Load();
+                ThreadPool.QueueUserWorkItem(_ => CleanOld());
+            };
+            cleaner.Start();
+        }
+
+        readonly System.Windows.Forms.Timer cleaner;
+        ToolStripMenuItem delayItem, repeatItem;
+        SnipCountdown countdown;
+
+        // ejecuta algo al cabo de un momento (para que se cierre el menú antes de capturar la pantalla)
+        void Later(int ms, Action a)
+        {
+            var t = new System.Windows.Forms.Timer { Interval = ms };
+            t.Tick += (s, e) => { t.Dispose(); a(); };
+            t.Start();
+        }
+
+        // recorte con cuenta atrás, para abrir antes un menú desplegable
+        void SnipIn(int seconds)
+        {
+            if (busy || (countdown != null && !countdown.IsDisposed)) return;
+            countdown = new SnipCountdown(seconds);
+            var c = countdown;
+            c.Done += () => { if (countdown == c) countdown = null; Later(150, TakeSnip); };
+            c.FormClosed += (s, e) => { if (countdown == c) countdown = null; };
+            c.ShowAt(Cursor.Position);
+        }
+
+        // recorta otra vez la misma zona de la pantalla, sin elegirla
+        void RepeatLast()
+        {
+            Settings.Load();
+            var z = LastZone;
+            if (z.IsEmpty) { TakeSnip(); return; }
+            TakeSnipCore(z);
         }
 
         bool quickLookWarned;
@@ -519,6 +646,10 @@ namespace VisorFotos
             // muchos teclados con tecla de recorte envían Win+Mayús+S: también se recoge
             hook.Key = snip ? key : new SnipKey();
             hook.Key2 = snip ? WinShiftS : new SnipKey();
+            // la misma tecla con Mayús recorta dentro de 3 segundos
+            hook.KeyDelayed = snip ? DelayedKey(key) : new SnipKey();
+            delayItem.Visible = snip;
+            repeatItem.Visible = snip;
             hook.SpacePreview = prev;
             snipToggle.Checked = snip;
             previewToggle.Checked = prev;
@@ -530,6 +661,8 @@ namespace VisorFotos
             string k = key.Display();
             snipItem.Text = "Recortar ahora";
             snipItem.ShortcutKeyDisplayString = k;
+            var dk = DelayedKey(key);
+            delayItem.ShortcutKeyDisplayString = dk.IsEmpty ? "" : dk.Display();
             snipToggle.Text = "Recortes con " + k;
             var parts = new List<string>();
             if (Enabled) parts.Add("recortes con " + k);
@@ -551,6 +684,7 @@ namespace VisorFotos
         void Quit()
         {
             watchdog.Stop();
+            cleaner.Stop();
             SystemEvents.SessionSwitch -= sessionSwitch;
             SystemEvents.PowerModeChanged -= powerChanged;
             hook.Stop();
@@ -632,13 +766,19 @@ namespace VisorFotos
 
         // ---------- recorte ----------
 
-        void TakeSnip()
+        void TakeSnip() { TakeSnipCore(Rectangle.Empty); }
+
+        // zone vacía: se elige la zona sobre la pantalla oscurecida; si no, se recorta esa zona directamente
+        void TakeSnipCore(Rectangle zone)
         {
             if (busy) return;
+            // la tecla normal durante una cuenta atrás recorta ya
+            if (countdown != null && !countdown.IsDisposed) { var c = countdown; countdown = null; c.Close(); }
             busy = true;
             Bitmap result = null;
             try
             {
+                Settings.Load(); // la carpeta, la lupa y demás se pueden haber cambiado desde la ventana normal
                 if (toast != null && !toast.IsDisposed) toast.Close();
                 IntPtr old = Native.SetPerMonitorDpi();
                 try
@@ -647,14 +787,32 @@ namespace VisorFotos
                     Rectangle vs = Rectangle.Empty;
                     foreach (var r in mons) vs = vs.IsEmpty ? r : Rectangle.Union(vs, r);
                     if (vs.IsEmpty) return;
-                    var wins = Native.TopWindows(vs);
-                    using (var shot = new Bitmap(vs.Width, vs.Height, PixelFormat.Format32bppPArgb))
+                    if (!zone.IsEmpty)
                     {
-                        using (var g = Graphics.FromImage(shot)) g.CopyFromScreen(vs.Location, Point.Empty, vs.Size, CopyPixelOperation.SourceCopy);
-                        using (var ov = new SnipOverlay(shot, vs, wins, mons))
+                        zone.Intersect(vs);
+                        if (zone.Width < 3 || zone.Height < 3) { busy = false; TakeSnipCore(Rectangle.Empty); return; }
+                        result = new Bitmap(zone.Width, zone.Height, PixelFormat.Format24bppRgb);
+                        using (var g = Graphics.FromImage(result)) g.CopyFromScreen(zone.Location, Point.Empty, zone.Size, CopyPixelOperation.SourceCopy);
+                    }
+                    else
+                    {
+                        var wins = Native.TopWindows(vs);
+                        var last = LastZone;
+                        if (!last.IsEmpty) last.Offset(-vs.X, -vs.Y);
+                        using (var shot = new Bitmap(vs.Width, vs.Height, PixelFormat.Format32bppPArgb))
                         {
-                            ov.ShowDialog();
-                            result = ov.Result;
+                            using (var g = Graphics.FromImage(shot)) g.CopyFromScreen(vs.Location, Point.Empty, vs.Size, CopyPixelOperation.SourceCopy);
+                            using (var ov = new SnipOverlay(shot, vs, wins, mons, last, Magnifier))
+                            {
+                                ov.ShowDialog();
+                                result = ov.Result;
+                                if (result != null)
+                                {
+                                    var z = ov.ResultRect;
+                                    z.Offset(vs.X, vs.Y);
+                                    LastZone = z;
+                                }
+                            }
                         }
                     }
                 }
@@ -699,12 +857,16 @@ namespace VisorFotos
         {
             string path = null;
             bool saved = false, copied = false;
-            try { path = SaveSnip(bmp); saved = true; }
-            catch (Exception ex)
+            if (SaveToFolder)
             {
-                Log.Error("Guardar el recorte en " + Folder, ex);
-                // se guarda en la carpeta temporal para poder abrirlo y anotarlo igualmente
-                try { path = SaveSnipIn(Path.Combine(Path.GetTempPath(), "ValleView Recortes"), bmp); }
+                try { path = SaveSnip(bmp); saved = true; }
+                catch (Exception ex) { Log.Error("Guardar el recorte en " + Folder, ex); }
+            }
+            else saved = true; // no se pide guardarlo: no hay nada de qué avisar
+            if (path == null)
+            {
+                // en la carpeta temporal, para poder abrirlo y anotarlo igualmente
+                try { path = SaveSnipIn(TempFolder, bmp); }
                 catch (Exception ex2) { Log.Error("Guardar el recorte en la carpeta temporal", ex2); }
             }
             try { CopyToClipboard(bmp); copied = true; }
@@ -733,11 +895,20 @@ namespace VisorFotos
         bool pressed, dragging;
         Rectangle hover, sel;
         readonly Font font, fontBold;
+        readonly Rectangle last;   // última zona recortada (en coordenadas de esta ventana), o vacía
+        bool magnifier;
         public Bitmap Result;
+        public Rectangle ResultRect;
 
-        public SnipOverlay(Bitmap shot, Rectangle vs, List<Rectangle> windows, List<Rectangle> monitors)
+        public SnipOverlay(Bitmap shot, Rectangle vs, List<Rectangle> windows, List<Rectangle> monitors, Rectangle lastZone, bool magnifier)
         {
             this.shot = shot;
+            this.magnifier = magnifier;
+            if (!lastZone.IsEmpty)
+            {
+                lastZone.Intersect(new Rectangle(0, 0, shot.Width, shot.Height));
+                if (lastZone.Width >= 3 && lastZone.Height >= 3) last = lastZone;
+            }
             foreach (var r in windows) { var c = r; c.Offset(-vs.X, -vs.Y); wins.Add(c); }
             foreach (var r in monitors) { var c = r; c.Offset(-vs.X, -vs.Y); mons.Add(c); }
 
@@ -772,7 +943,22 @@ namespace VisorFotos
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            Native.ForceForeground(Handle);
+            if (!TestOnly) Native.ForceForeground(Handle);
+        }
+
+        // para las capturas de prueba: no se trae delante y el ratón se coloca a mano
+        internal bool TestOnly;
+        internal void TestMouse(Point p, Point? dragFrom)
+        {
+            mouse = p;
+            if (dragFrom.HasValue)
+            {
+                dragging = true;
+                var s = dragFrom.Value;
+                sel = Rectangle.FromLTRB(Math.Min(s.X, p.X), Math.Min(s.Y, p.Y), Math.Max(s.X, p.X) + 1, Math.Max(s.Y, p.Y) + 1);
+            }
+            else UpdateHover();
+            Invalidate();
         }
 
         protected override void Dispose(bool disposing)
@@ -831,18 +1017,45 @@ namespace VisorFotos
             var r = dragging ? sel : hover;
             dragging = false;
             if (r.Width < 3 || r.Height < 3) { Invalidate(); return; }
+            Finish(r);
+        }
+
+        void Finish(Rectangle r)
+        {
             Result = shot.Clone(r, PixelFormat.Format24bppRgb);
+            ResultRect = r;
             DialogResult = DialogResult.OK;
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
         {
             if (e.KeyCode == Keys.Escape) Cancel();
-            else if (e.KeyCode == Keys.Enter && !hover.IsEmpty)
+            else if (e.KeyCode == Keys.Enter && !hover.IsEmpty && !dragging) Finish(hover);
+            else if (e.KeyCode == Keys.R && !last.IsEmpty && !pressed) Finish(last);
+            else if (e.KeyCode == Keys.L)
             {
-                Result = shot.Clone(hover, PixelFormat.Format24bppRgb);
-                DialogResult = DialogResult.OK;
+                magnifier = !magnifier;
+                Settings.SetBool("snip.magnifier", magnifier);
+                Settings.Save();
+                Invalidate();
             }
+            else if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right || e.KeyCode == Keys.Up || e.KeyCode == Keys.Down)
+            {
+                // las flechas mueven el cursor un píxel (con Mayús, diez) para afinar el borde con la lupa
+                int d = e.Shift ? 10 : 1;
+                var p = Cursor.Position;
+                if (e.KeyCode == Keys.Left) p.X -= d;
+                else if (e.KeyCode == Keys.Right) p.X += d;
+                else if (e.KeyCode == Keys.Up) p.Y -= d;
+                else p.Y += d;
+                Cursor.Position = p;
+            }
+        }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            var k = keyData & Keys.KeyCode;
+            return k == Keys.Left || k == Keys.Right || k == Keys.Up || k == Keys.Down || base.IsInputKey(keyData);
         }
 
         void Cancel() { Result = null; DialogResult = DialogResult.Cancel; }
@@ -884,9 +1097,63 @@ namespace VisorFotos
             // ayuda arriba, en la pantalla donde está el ratón
             Rectangle mon = mons.Count > 0 ? mons[0] : ClientRectangle;
             foreach (var m in mons) if (m.Contains(mouse)) { mon = m; break; }
-            string hint = "Arrastra para recortar  ·  Clic: ventana o pantalla entera  ·  Esc: cancelar";
+            string hint = "Arrastra para recortar  ·  Clic: ventana o pantalla entera" +
+                          (last.IsEmpty ? "" : "  ·  R: última zona") + "  ·  L: lupa  ·  Esc: cancelar";
             var hs = g.MeasureString(hint, fontBold);
             Pill(g, hint, fontBold, Theme.Text, new PointF(mon.X + (mon.Width - hs.Width) / 2f - 12 * k, mon.Y + 24 * k), k);
+
+            if (magnifier) DrawMagnifier(g, mon, k);
+        }
+
+        // lupa junto al cursor: los píxeles de alrededor ampliados, con el del centro marcado
+        void DrawMagnifier(Graphics g, Rectangle mon, float k)
+        {
+            const int cells = 17;
+            int z = Math.Max(6, (int)Math.Round(8 * k));
+            int size = cells * z;
+            int gap = (int)(22 * k), textH = (int)(26 * k);
+            int x = mouse.X + gap, y = mouse.Y + gap;
+            if (x + size > mon.Right) x = mouse.X - gap - size;
+            if (y + size + textH > mon.Bottom) y = mouse.Y - gap - size - textH;
+            var dst = new Rectangle(x, y, size, size);
+
+            using (var bg = new SolidBrush(Color.Black)) g.FillRectangle(bg, dst);
+            // solo la parte que cae dentro de la captura
+            var src = new Rectangle(mouse.X - cells / 2, mouse.Y - cells / 2, cells, cells);
+            var inside = Rectangle.Intersect(src, new Rectangle(0, 0, shot.Width, shot.Height));
+            if (!inside.IsEmpty)
+            {
+                var d = new Rectangle(dst.X + (inside.X - src.X) * z, dst.Y + (inside.Y - src.Y) * z, inside.Width * z, inside.Height * z);
+                var im = g.InterpolationMode; var pm = g.PixelOffsetMode; var sm = g.SmoothingMode;
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.SmoothingMode = SmoothingMode.None;
+                g.DrawImage(shot, d, inside, GraphicsUnit.Pixel);
+                g.InterpolationMode = im; g.PixelOffsetMode = pm; g.SmoothingMode = sm;
+            }
+            var sm2 = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.None;
+            int c0 = (cells / 2) * z;
+            using (var cross = new Pen(Color.FromArgb(90, 255, 255, 255), 1f))
+            {
+                g.DrawLine(cross, dst.X, dst.Y + c0 + z / 2, dst.Right - 1, dst.Y + c0 + z / 2);
+                g.DrawLine(cross, dst.X + c0 + z / 2, dst.Y, dst.X + c0 + z / 2, dst.Bottom - 1);
+            }
+            using (var p = new Pen(Theme.Accent, Math.Max(1f, k))) g.DrawRectangle(p, dst.X + c0, dst.Y + c0, z - 1, z - 1);
+            using (var p = new Pen(Theme.Border, 1f)) g.DrawRectangle(p, dst.X, dst.Y, dst.Width - 1, dst.Height - 1);
+            g.SmoothingMode = sm2;
+
+            // coordenadas y color del píxel del centro
+            string info = mouse.X + ", " + mouse.Y;
+            if (mouse.X >= 0 && mouse.Y >= 0 && mouse.X < shot.Width && mouse.Y < shot.Height)
+            {
+                var c = shot.GetPixel(mouse.X, mouse.Y);
+                info += "   #" + c.R.ToString("X2") + c.G.ToString("X2") + c.B.ToString("X2");
+            }
+            var bar = new Rectangle(dst.X, dst.Bottom, dst.Width, textH);
+            using (var b = new SolidBrush(Color.FromArgb(240, Theme.Panel2))) g.FillRectangle(b, bar);
+            using (var p = new Pen(Theme.Border, 1f)) g.DrawRectangle(p, bar.X, bar.Y, bar.Width - 1, bar.Height - 1);
+            TextRenderer.DrawText(g, info, font, bar, Theme.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
 
         static void Pill(Graphics g, string text, Font f, Color c, PointF at, float k)
@@ -901,6 +1168,85 @@ namespace VisorFotos
                 g.DrawPath(p, path);
             }
             using (var tb = new SolidBrush(c)) g.DrawString(text, f, tb, rect.X + 12 * k, rect.Y + 6 * k);
+        }
+    }
+
+    // Cuenta atrás antes de un recorte con retardo. No se activa: así no cierra los menús abiertos.
+    // Se cierra justo antes de capturar, para que no salga en el recorte. Un clic la cancela.
+    class SnipCountdown : Form
+    {
+        int left;
+        readonly System.Windows.Forms.Timer timer;
+        public event Action Done;
+
+        public SnipCountdown(int seconds)
+        {
+            left = seconds;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            DoubleBuffered = true;
+            BackColor = Theme.Panel2;
+            Font = Theme.UI;
+            Cursor = Cursors.Hand;
+            Size = new Size(Theme.S(330), Theme.S(64));
+            Text = "Recorte";
+            timer = new System.Windows.Forms.Timer { Interval = 1000 };
+            timer.Tick += (s, e) =>
+            {
+                if (--left > 0) { Invalidate(); return; }
+                timer.Stop();
+                Close();
+                var h = Done;
+                if (h != null) h();
+            };
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x80 /*TOOLWINDOW*/ | 0x08000000 /*NOACTIVATE*/ | 0x8 /*TOPMOST*/;
+                cp.ClassStyle |= 0x20000; // CS_DROPSHADOW
+                return cp;
+            }
+        }
+
+        // arriba en el centro de la pantalla donde está el ratón
+        public void ShowAt(Point cursor)
+        {
+            var wa = Screen.FromPoint(cursor).WorkingArea;
+            Location = new Point(wa.X + (wa.Width - Width) / 2, wa.Y + Theme.S(24));
+            Show();
+            timer.Start();
+        }
+
+        protected override void OnMouseClick(MouseEventArgs e) { timer.Stop(); Close(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var p = new Pen(Theme.Border)) g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+            using (var b = new SolidBrush(Theme.Accent)) g.FillRectangle(b, 0, 0, Width, Theme.S(3));
+            int pad = Theme.S(14);
+            var num = new Rectangle(pad, Theme.S(8), Theme.S(44), Height - Theme.S(14));
+            using (var f = new Font("Segoe UI Semibold", 22f))
+                TextRenderer.DrawText(g, left.ToString(), f, num, Theme.Accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            int tx = num.Right + Theme.S(8);
+            TextRenderer.DrawText(g, "Recorte en " + left + (left == 1 ? " segundo" : " segundos"), Theme.UIBold,
+                new Point(tx, Theme.S(14)), Theme.Text);
+            TextRenderer.DrawText(g, "Abre ahora el menú · clic aquí para cancelar", Theme.UISmall ?? Theme.UI,
+                new Point(tx, Theme.S(36)), Theme.TextDim);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) timer.Dispose();
+            base.Dispose(disposing);
         }
     }
 
@@ -1212,6 +1558,45 @@ namespace VisorFotos
     static class Native
     {
         public delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+        // ---------- papelera ----------
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct SHFILEOPSTRUCT64
+        {
+            public IntPtr hwnd; public uint wFunc; public string pFrom; public string pTo; public ushort fFlags;
+            public int fAnyOperationsAborted; public IntPtr hNameMappings; public string lpszProgressTitle;
+        }
+        // en 32 bits la estructura va sin relleno
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode, Pack = 1)]
+        struct SHFILEOPSTRUCT32
+        {
+            public IntPtr hwnd; public uint wFunc; public string pFrom; public string pTo; public ushort fFlags;
+            public int fAnyOperationsAborted; public IntPtr hNameMappings; public string lpszProgressTitle;
+        }
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "SHFileOperationW")] static extern int SHFileOperation64(ref SHFILEOPSTRUCT64 op);
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "SHFileOperationW")] static extern int SHFileOperation32(ref SHFILEOPSTRUCT32 op);
+
+        // manda los archivos a la papelera sin preguntar ni mostrar ventanas
+        public static void Recycle(List<string> files)
+        {
+            if (files.Count == 0) return;
+            string from = string.Join("\0", files.ToArray()) + "\0\0";
+            const uint FO_DELETE = 3;
+            const ushort flags = 0x40 /*ALLOWUNDO*/ | 0x10 /*NOCONFIRMATION*/ | 0x4 /*SILENT*/ | 0x400 /*NOERRORUI*/;
+            int r;
+            if (IntPtr.Size == 8)
+            {
+                var op = new SHFILEOPSTRUCT64 { wFunc = FO_DELETE, pFrom = from, fFlags = flags };
+                r = SHFileOperation64(ref op);
+            }
+            else
+            {
+                var op = new SHFILEOPSTRUCT32 { wFunc = FO_DELETE, pFrom = from, fFlags = flags };
+                r = SHFileOperation32(ref op);
+            }
+            if (r != 0) throw new IOException("No se pudieron mandar los recortes a la papelera (código " + r + ").");
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         public struct KBDLLHOOKSTRUCT { public uint vkCode, scanCode, flags, time; public IntPtr dwExtraInfo; }

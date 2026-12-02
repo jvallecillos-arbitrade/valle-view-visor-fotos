@@ -544,13 +544,46 @@ namespace VisorFotos
                 try { Directory.CreateDirectory(SnipHost.Folder); Process.Start("explorer.exe", "\"" + SnipHost.Folder + "\""); }
                 catch (Exception ex) { Log.Error("Abrir la carpeta de recortes", ex); }
             };
-            snip.DropDownItems.AddRange(new ToolStripItem[] { snipOn, snipKey, snipFolder });
+            var snipSave = new ToolStripMenuItem("Guardar cada recorte en la carpeta");
+            snipSave.Click += (s, e) => { Settings.SetBool("snip.save", !SnipHost.SaveToFolder); Settings.Save(); };
+            var snipChoose = new ToolStripMenuItem("Cambiar la carpeta…");
+            snipChoose.Click += (s, e) => ChooseSnipFolder();
+            var snipClean = new ToolStripMenuItem("Mandar a la papelera los recortes de más de");
+            var cleanItems = new List<ToolStripMenuItem>();
+            foreach (int days in new[] { 0, 7, 30, 90 })
+            {
+                int d = days;
+                var it = new ToolStripMenuItem(d == 0 ? "Nunca (guardarlos todos)" : d + " días");
+                it.Tag = d;
+                it.Click += (s, e) => SetSnipKeepDays(d);
+                cleanItems.Add(it);
+                snipClean.DropDownItems.Add(it);
+            }
+            StyleSub(snipClean);
+            var snipMag = new ToolStripMenuItem("Lupa al elegir la zona");
+            snipMag.Click += (s, e) => { Settings.SetBool("snip.magnifier", !SnipHost.Magnifier); Settings.Save(); };
+            var snipHelp = new ToolStripMenuItem("") { Enabled = false };
+            snip.DropDownItems.AddRange(new ToolStripItem[] {
+                snipOn, snipKey, snipHelp, new ToolStripSeparator(),
+                snipSave, snipChoose, snipClean, snipFolder, new ToolStripSeparator(), snipMag });
             snip.DropDownOpening += (s, e) =>
             {
                 Settings.Load();
                 bool on = SnipHost.Enabled && Installer.IsInstalled;
-                snipOn.Text = "Recortar con " + SnipHost.ConfiguredKey.Display();
+                var k = SnipHost.ConfiguredKey;
+                snipOn.Text = "Recortar con " + k.Display();
                 snipOn.Checked = on;
+                var dk = SnipHost.DelayedKey(k);
+                snipHelp.Text = dk.IsEmpty ? "Desde el icono junto al reloj: recorte con retardo y repetir zona"
+                                           : dk.Display() + ": recorte dentro de 3 s  ·  R en la pantalla: última zona";
+                snipSave.Checked = SnipHost.SaveToFolder;
+                string folder = SnipHost.Folder;
+                snipChoose.Text = "Cambiar la carpeta… (" + Path.GetFileName(folder.TrimEnd('\\')) + ")";
+                snipChoose.ToolTipText = folder;
+                snipChoose.Enabled = snipSave.Checked;
+                snipClean.Enabled = snipSave.Checked;
+                foreach (var it in cleanItems) it.Checked = (int)it.Tag == SnipHost.KeepDays;
+                snipMag.Checked = SnipHost.Magnifier;
             };
             StyleSub(snip);
             config.DropDownItems.Add(snip);
@@ -591,6 +624,43 @@ namespace VisorFotos
 
             AddMenu(Installer.IsInstalled ? "Usar como visor predeterminado…" : "Instalar en este equipo…", "", InstallerMenu);
             AddMenu("Atajos de teclado", "F1", ShowHelp);
+        }
+
+        void ChooseSnipFolder()
+        {
+            using (var dlg = new FolderBrowserDialog())
+            {
+                dlg.Description = "Carpeta donde se guardan los recortes de pantalla";
+                dlg.ShowNewFolderButton = true;
+                Settings.Load();
+                if (Directory.Exists(SnipHost.Folder)) dlg.SelectedPath = SnipHost.Folder;
+                if (dlg.ShowDialog(this) != DialogResult.OK || string.IsNullOrEmpty(dlg.SelectedPath)) return;
+                string f = dlg.SelectedPath;
+                // la carpeta predeterminada se guarda vacía, por si cambia la ubicación de Imágenes
+                Settings.Set("snip.folder", string.Equals(f.TrimEnd('\\'), SnipHost.DefaultFolder, StringComparison.OrdinalIgnoreCase) ? "" : f);
+                Settings.Save();
+                Log.Info("Carpeta de recortes: " + SnipHost.Folder);
+            }
+        }
+
+        void SetSnipKeepDays(int days)
+        {
+            Settings.Load();
+            if (days > 0)
+            {
+                int r = Choice.Ask(this, "Recortes antiguos",
+                    "Los recortes de más de " + days + " días de «" + SnipHost.Folder + "» irán a la papelera de reciclaje, ahora y cada día.\n\n" +
+                    "Solo se tocan los archivos «Recorte ….png» que crea " + Installer.AppName + "; el resto de la carpeta no se toca.",
+                    new[] { "Activar", "Cancelar" }, 0);
+                if (r != 0) return;
+            }
+            Settings.SetInt("snip.keepDays", days);
+            Settings.Save();
+            if (days > 0)
+            {
+                int n = SnipHost.CleanOld();
+                if (n > 0) MessageBox.Show(this, n + (n == 1 ? " recorte antiguo ha ido" : " recortes antiguos han ido") + " a la papelera.", Installer.AppName);
+            }
         }
 
         void StyleSub(ToolStripMenuItem it)
@@ -1186,6 +1256,8 @@ namespace VisorFotos
                 "Deshacer: Ctrl+Z      Rehacer: Ctrl+Y\n" +
                 "Botón central del ratón: mover la foto con cualquier herramienta\n\n" +
                 "Recorte de pantalla: " + SnipHost.ConfiguredKey.Display() + " (se cambia en ⋯ › Configuración › Recortes de pantalla)\n" +
+                (SnipHost.DelayedKey(SnipHost.ConfiguredKey).IsEmpty ? "" : "Recorte dentro de 3 segundos: " + SnipHost.DelayedKey(SnipHost.ConfiguredKey).Display() + "\n") +
+                "Al elegir la zona: R repite la última, L muestra u oculta la lupa, las flechas mueven el cursor un píxel\n" +
                 "Vista previa: marca un archivo en el Explorador y pulsa Espacio (← → cambian de archivo, Intro lo abre)",
                 "Atajos de teclado", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }

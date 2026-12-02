@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -9,8 +10,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("ValleView")]
 [assembly: AssemblyProduct("ValleView")]
 [assembly: AssemblyDescription("Ver, anotar e imprimir fotos")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
 
 namespace VisorFotos
 {
@@ -51,6 +52,10 @@ namespace VisorFotos
             // prueba: pone el gancho de teclado, lo vuelve a poner varias veces y anota el resultado (sin pulsar teclas)
             string hookTest = Environment.GetEnvironmentVariable("VISOR_TEST_HOOK");
             if (!string.IsNullOrEmpty(hookTest)) { Tests.Hook(hookTest); return; }
+
+            // prueba: pantalla de recorte (con lupa y última zona) sobre la foto dada, cuenta atrás y limpieza de recortes antiguos
+            string snipTest = Environment.GetEnvironmentVariable("VISOR_TEST_SNIP");
+            if (!string.IsNullOrEmpty(snipTest)) { Tests.Snip(snipTest, args.FirstOrDefault(a => !a.StartsWith("/"))); return; }
 
             int pv = Array.FindIndex(args, a => a.Equals("/vistaprevia", StringComparison.OrdinalIgnoreCase));
             if (pv >= 0)
@@ -272,6 +277,68 @@ namespace VisorFotos
                         catch (Exception ex) { File.AppendAllText(Path.Combine(dir, "error.txt"), "aviso: " + ex + "\r\n"); }
                     }
             }
+        }
+
+        public static void Snip(string dir, string photo)
+        {
+            Directory.CreateDirectory(dir);
+            var log = new System.Text.StringBuilder();
+            try
+            {
+                // una «pantalla» falsa hecha con la foto, fuera de la pantalla de verdad
+                var vs = new Rectangle(-6000, -6000, 1600, 900);
+                using (var shot = new Bitmap(vs.Width, vs.Height, PixelFormat.Format32bppPArgb))
+                {
+                    using (var g = Graphics.FromImage(shot))
+                    {
+                        g.Clear(Color.DimGray);
+                        if (photo != null) using (var img = ImageIO.Load(photo).Bitmap) g.DrawImage(img, new Rectangle(0, 0, vs.Width, vs.Height));
+                    }
+                    var mons = new List<Rectangle> { vs };
+                    var wins = new List<Rectangle> { new Rectangle(vs.X + 200, vs.Y + 150, 700, 450) };
+                    var tests = new[] {
+                        new { Name = "recorte-lupa.png", Mouse = new Point(520, 330), From = (Point?)null, Last = new Rectangle(vs.X + 900, vs.Y + 500, 400, 250) },
+                        new { Name = "recorte-arrastre.png", Mouse = new Point(1500, 840), From = (Point?)new Point(1100, 560), Last = Rectangle.Empty }
+                    };
+                    foreach (var t in tests)
+                    {
+                        var last = t.Last;
+                        if (!last.IsEmpty) last.Offset(-vs.X, -vs.Y);
+                        using (var ov = new SnipOverlay(shot, vs, wins, mons, last, true))
+                        {
+                            ov.TestOnly = true;
+                            ov.Show();
+                            ov.TestMouse(t.Mouse, t.From);
+                            Application.DoEvents();
+                            Shot(ov, Path.Combine(dir, t.Name));
+                            ov.Close();
+                        }
+                    }
+                }
+                using (var c = new SnipCountdown(3))
+                {
+                    c.Location = new Point(-5000, -5000);
+                    c.Show();
+                    Application.DoEvents();
+                    Shot(c, Path.Combine(dir, "cuenta-atras.png"));
+                }
+
+                // limpieza: dos recortes viejos, uno nuevo y un archivo ajeno; solo deben irse los dos viejos
+                string folder = Path.Combine(dir, "recortes");
+                Directory.CreateDirectory(folder);
+                foreach (var n in new[] { "Recorte 2020-01-01 10.00.00.png", "Recorte 2020-01-02 10.00.00.png", "Recorte hoy.png", "Mi foto.png" })
+                {
+                    string p = Path.Combine(folder, n);
+                    File.WriteAllBytes(p, new byte[] { 1, 2, 3 });
+                    if (n.Contains("2020") || n.StartsWith("Mi")) File.SetLastWriteTime(p, new DateTime(2020, 1, 1));
+                }
+                int gone = SnipHost.CleanFolder(folder, 30);
+                log.AppendLine("a la papelera: " + gone);
+                foreach (var f in Directory.GetFiles(folder)) log.AppendLine("queda: " + Path.GetFileName(f));
+                log.AppendLine("tecla con retardo: " + SnipHost.DelayedKey(SnipKey.PrintScreen).Display());
+            }
+            catch (Exception ex) { log.AppendLine(ex.ToString()); }
+            File.WriteAllText(Path.Combine(dir, "recortes.txt"), log.ToString());
         }
 
         public static void Hook(string dir)
