@@ -54,12 +54,32 @@ namespace VisorFotos
     {
         public const string ReleasesUrl = "https://github.com/jvallecillos-arbitrade/valle-view-visor-fotos/releases";
 
-        public static void ShowFor(IWin32Window owner)
+        public static void ShowFor(IWin32Window owner) { ShowFor(owner, null); }
+
+        static void ShowFor(IWin32Window owner, string updatedFrom)
         {
-            using (var f = new AboutForm())
+            using (var f = new AboutForm(updatedFrom))
             {
                 if (owner != null) f.ShowDialog(owner); else f.ShowDialog();
             }
+        }
+
+        // tras actualizar, la primera ventana que se abre enseña las novedades (una sola vez)
+        public static void ShowIfJustUpdated(IWin32Window owner)
+        {
+            Settings.Load();
+            string to = Settings.Get("update.to", ""), from = Settings.Get("update.from", "");
+            if (to == "" || to != Log.Version) return;
+            ClearPending();
+            Log.Info("Se enseñan las novedades de la " + to + " (antes: " + from + ").");
+            ShowFor(owner, from);
+        }
+
+        static void ClearPending()
+        {
+            Settings.Set("update.to", "");
+            Settings.Set("update.from", "");
+            Settings.Save();
         }
 
         // la versión del ValleView instalado en este equipo (vacía si no está instalado)
@@ -77,9 +97,9 @@ namespace VisorFotos
             }
         }
 
-        internal AboutForm()
+        internal AboutForm(string updatedFrom)
         {
-            Text = "Acerca de " + Installer.AppName;
+            Text = updatedFrom != null ? Installer.AppName + " · Novedades" : "Acerca de " + Installer.AppName;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false; MinimizeBox = false;
             ShowInTaskbar = false;
@@ -116,7 +136,13 @@ namespace VisorFotos
             Controls.Add(box);
             string line1, line2;
             Color c2 = Theme.TextDim;
-            if (inst == "")
+            if (updatedFrom != null)
+            {
+                line1 = "¡Actualizado a la " + mine + "!";
+                line2 = (updatedFrom != "" ? "Antes tenías la " + updatedFrom + ". " : "") + "Esto es lo nuevo:";
+                c2 = Theme.Accent;
+            }
+            else if (inst == "")
             {
                 line1 = "Versión " + mine;
                 line2 = "No está instalada en este equipo.";
@@ -134,13 +160,19 @@ namespace VisorFotos
             }
             box.Controls.Add(new Label { Text = line1, Font = Theme.UITitle ?? Theme.UIBold, AutoSize = true, Location = new Point(Theme.S(14), Theme.S(10)) });
             box.Controls.Add(new Label { Text = line2, ForeColor = c2, AutoSize = true, Location = new Point(Theme.S(14), Theme.S(36)) });
-            if (inst != "" && inst != mine && Newer(mine, inst))
+            if (updatedFrom == null && inst != "" && inst != mine && Newer(mine, inst))
             {
                 var upd = Theme.MakeButton("Actualizar", true);
                 upd.SetBounds(W - Theme.S(14) - Theme.S(110), Theme.S(15), Theme.S(110), Theme.S(34));
                 upd.Click += (s, e) =>
                 {
-                    try { Installer.Install(); MessageBox.Show(this, "Actualizado a la " + mine + ".", Installer.AppName); Close(); }
+                    try
+                    {
+                        Installer.Install();
+                        ClearPending(); // las novedades ya están a la vista en esta ventana
+                        MessageBox.Show(this, "Actualizado a la " + mine + ".", Installer.AppName);
+                        Close();
+                    }
                     catch (Exception ex) { MessageBox.Show(this, "No se pudo actualizar (¿está abierto?):\n" + ex.Message, Installer.AppName); }
                 };
                 box.Controls.Add(upd);
@@ -157,7 +189,7 @@ namespace VisorFotos
                 AutoScroll = true, BackColor = Theme.Bg
             };
             Controls.Add(list);
-            FillChangelog(list, W - SystemInformation.VerticalScrollBarWidth - Theme.S(8), mine);
+            FillChangelog(list, W - SystemInformation.VerticalScrollBarWidth - Theme.S(8), mine, updatedFrom);
 
             // --- botones ---
             var web = Theme.MakeButton("Todas las versiones en GitHub", false);
@@ -178,16 +210,18 @@ namespace VisorFotos
             CancelButton = close;
         }
 
-        static void FillChangelog(Panel list, int width, string mine)
+        static void FillChangelog(Panel list, int width, string mine, string updatedFrom)
         {
             int y = 0;
             foreach (var e in Changelog.All)
             {
                 bool current = e.Version == mine;
+                // tras actualizar, se marcan todas las versiones nuevas desde la que había
+                bool fresh = updatedFrom != null && (updatedFrom == "" ? current : Newer(e.Version, updatedFrom) && !Newer(e.Version, mine));
                 var title = new Label
                 {
-                    Text = e.Version + "  ·  " + e.Title + (current ? "   (esta versión)" : ""),
-                    Font = Theme.UIBold, ForeColor = current ? Theme.Accent : Theme.Text,
+                    Text = e.Version + "  ·  " + e.Title + (current ? "   (esta versión)" : fresh ? "   (nueva)" : ""),
+                    Font = Theme.UIBold, ForeColor = current || fresh ? Theme.Accent : Theme.Text,
                     AutoSize = true, Location = new Point(0, y)
                 };
                 list.Controls.Add(title);

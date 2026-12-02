@@ -72,6 +72,15 @@ namespace VisorFotos
             Directory.CreateDirectory(InstallDir);
             // los recortes corren en segundo plano con el exe instalado: hay que cerrarlos para poder sustituirlo
             bool firstSnip = !Settings.GetBool("snip.welcomed", false);
+            // si se sustituye una versión anterior, la próxima vez que se abra la ventana se enseñan las novedades
+            string before = AboutForm.InstalledVersion;
+            if (before != "" && before != Log.Version)
+            {
+                Settings.Set("update.from", before);
+                Settings.Set("update.to", Log.Version);
+                Settings.Save();
+                Log.Info("Actualización de la " + before + " a la " + Log.Version + ".");
+            }
             SnipHost.StopRunning();
             if (!RunningInstalled) File.Copy(Application.ExecutablePath, InstalledExe, true);
             string exe = InstalledExe;

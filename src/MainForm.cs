@@ -124,6 +124,8 @@ namespace VisorFotos
             Theme.NameIconButtons(this);
             Canvas.Focus();
             if (PrintOnStart && Canvas.Image != null) BeginInvoke(new Action(ShowPrint));
+            else if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VISOR_TEST")))
+                BeginInvoke(new Action(() => AboutForm.ShowIfJustUpdated(this))); // novedades, la primera vez tras actualizar
         }
 
         void RestoreBounds_()

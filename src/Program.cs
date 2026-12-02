@@ -253,9 +253,10 @@ namespace VisorFotos
                     new[] { "Guardar copia…", "Sobrescribir", "Cancelar" }, 0),
                 KeyRecordForm.ForTest(true),
                 KeyRecordForm.ForTest(false),
-                new AboutForm()
+                new AboutForm(null),
+                new AboutForm("1.2.0")
             };
-            string[] names = { "dlg-guardar.png", "dlg-bienvenida.png", "dlg-tecla.png", "dlg-acerca.png" };
+            string[] names = { "dlg-guardar.png", "dlg-bienvenida.png", "dlg-tecla.png", "dlg-acerca.png", "dlg-novedades.png" };
             for (int i = 0; i < forms.Length; i++)
             {
                 // se muestran fuera de la pantalla para que se creen sus controles
