@@ -18,6 +18,15 @@ namespace VisorFotos
         }
 
         public static readonly Entry[] All = {
+            new Entry { Version = "1.5.0", Date = "2 de diciembre de 2026", Title = "Varias fotos por hoja y adjuntos de Office", Items = new[] {
+                "Vista previa con Espacio de Word, Excel y PowerPoint recibidos por correo o descargados, que Windows y Office bloquean: ValleView los lee él mismo, sin Office, sin macros y sin conectarse a nada.",
+                "Word con su texto, formato, listas, tablas e imágenes; Excel con cada hoja en una pestaña; PowerPoint con el contenido de cada diapositiva.",
+                "Botón «Desbloquear y ver como en Office» (pide confirmación) para quitar la marca de internet cuando te fías del archivo.",
+                "Imprimir: nueva sección «Fotos por hoja». Las que quepan del tamaño elegido (p. ej. 30 de carné en un A4), un número fijo (2, 4, 6, 9…) o columnas y filas a mano.",
+                "Las fotos se reparten solas y por igual en el papel, con la separación que elijas; con un número fijo se agrandan todo lo posible.",
+                "Las marcas de corte se ponen por fuera del bloque, alineadas con cada borde, para cortar en línea recta.",
+                "Panel de impresión rediseñado: botones redondeados, selector Vertical / Horizontal, desplegables y casillas oscuros y botones de alineación con dibujo."
+            } },
             new Entry { Version = "1.4.0", Date = "2 de diciembre de 2026", Title = "Opciones de recortes", Items = new[] {
                 "Ctrl + la tecla de recorte recorta dentro de 3 segundos, para capturar menús desplegables. Desde el icono junto al reloj, también con 5 segundos.",
                 "Repetir la última zona: R al elegir la zona, o desde el icono junto al reloj.",

@@ -347,8 +347,11 @@ namespace VisorFotos
             if (!string.IsNullOrEmpty(testDir))
             {
                 var t = new System.Windows.Forms.Timer { Interval = 4000 };
+                int waited = 0;
                 t.Tick += (s, e) =>
                 {
+                    // los documentos grandes tardan en leerse: se espera hasta 30 s
+                    if (f.loading && (waited += t.Interval) < 30000) { t.Interval = 1000; return; }
                     t.Stop();
                     try
                     {
@@ -435,6 +438,9 @@ namespace VisorFotos
             else if (MediaView.Handles(ext)) ShowMedia(ext);
             else if (TextExts.Contains(ext)) ShowText(path, false);
             else if (ext == ".zip") ShowText(path, true);
+            // Word, Excel y PowerPoint de internet (adjuntos del correo): Windows y Office los bloquean,
+            // así que se leen con el lector propio; también si no hay Office
+            else if (OfficeDoc.Handles(ext) && (ShellFile.FromInternet(path) || !PreviewHandlerView.Find(ext, out handlerProbe))) ShowOffice(path);
             else if (!ShowHandler(ext)) ShowInfo(null);
 
             UpdateCounter();
@@ -706,13 +712,92 @@ namespace VisorFotos
                     if (!string.IsNullOrEmpty(td)) try { File.WriteAllText(Path.Combine(td, "vistaprevia-handler.txt"), p + "\r\n" + why); } catch { }
                     ClearContent();
                     // Windows y Office no muestran documentos descargados de internet hasta que se desbloquean
-                    ShowInfo(ShellFile.FromInternet(p)
-                        ? "Este archivo viene de internet y Windows bloquea su vista previa. Para verla: clic derecho › Propiedades › Desbloquear."
-                        : "No se pudo mostrar la vista previa de este archivo.");
+                    if (OfficeDoc.Handles(Path.GetExtension(p).ToLowerInvariant())) ShowOffice(p);
+                    else if (ShellFile.FromInternet(p)) ShowBlocked();
+                    else ShowInfo("No se pudo mostrar la vista previa de este archivo.");
                 }
                 Invalidate();
             }));
             return true;
+        }
+
+        Guid handlerProbe;
+
+        // ---------- Word, Excel y PowerPoint con el lector propio ----------
+
+        void ShowOffice(string path)
+        {
+            subtitle = ShellFile.Describe(path);
+            bool internet = ShellFile.FromInternet(path);
+            FitTo(DocumentSize);
+            loading = true;
+            int t = token;
+            string p = path;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                OfficeDoc.Result res = null;
+                string why = null;
+                try { res = OfficeDoc.Load(p); }
+                catch (Exception ex)
+                {
+                    why = ex is NotSupportedException ? ex.Message : "no se pudo leer";
+                    if (!(ex is NotSupportedException)) Log.Error("Vista simplificada de " + Path.GetFileName(p), ex);
+                }
+                Post(() =>
+                {
+                    if (t != token) return;
+                    loading = false;
+                    if (res == null)
+                    {
+                        if (internet) ShowBlocked("No se puede mostrar una vista simplificada: " + why + ".");
+                        else ShowInfo("No se puede mostrar: " + why + ".");
+                        Invalidate();
+                        return;
+                    }
+                    string td = Environment.GetEnvironmentVariable("VISOR_TEST");
+                    if (!string.IsNullOrEmpty(td))
+                        try { File.WriteAllText(Path.Combine(td, "vistaprevia-" + Path.GetExtension(p).TrimStart('.') + ".html"), res.Pages[0]); } catch { }
+                    if (res.Wide)
+                    {
+                        var wa = WorkArea;
+                        FitTo(new Size((int)(wa.Width * 0.75), (int)(wa.Height * 0.8)));
+                    }
+                    SetBody(new OfficeView(res, internet, Unblock));
+                    Invalidate();
+                }, () => { });
+            });
+        }
+
+        void ShowBlocked() { ShowBlocked(null); }
+
+        void ShowBlocked(string extra)
+        {
+            subtitle = ShellFile.Describe(current);
+            FitTo(new Size(Theme.S(560), Theme.S(380)));
+            string msg = "Este archivo viene de internet y Windows bloquea su vista previa.";
+            if (extra != null) msg = extra + "\n" + msg;
+            SetBody(new BlockedView(msg + "\nSi confías en quien te lo envió, puedes desbloquearlo.", Unblock));
+        }
+
+        // Quita la marca «descargado de internet» (como Propiedades › Desbloquear), con confirmación
+        void Unblock()
+        {
+            string p = current;
+            if (p == null || !File.Exists(p)) return;
+            int r = Choice.Ask(this, "Desbloquear",
+                "«" + Path.GetFileName(p) + "» viene de internet.\n\n" +
+                "Si lo desbloqueas, Windows dejará de tratarlo como descargado: la vista previa de Office lo mostrará tal cual " +
+                "y se abrirá sin Vista protegida, con macros si las tiene.\n\nHazlo solo si confías en quien te lo envió.",
+                new[] { "Desbloquear", "Cancelar" }, 1);
+            if (r != 0) return;
+            if (!W.DeleteFile(p + ":Zone.Identifier") && ShellFile.FromInternet(p))
+            {
+                MessageBox.Show(this, "No se pudo desbloquear el archivo (puede que esté abierto o en una carpeta de solo lectura).", Installer.AppName,
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            Log.Info("Desbloqueado desde la vista previa: " + Path.GetFileName(p));
+            ShowFile(p);
         }
 
         // ---------- cualquier otro archivo: miniatura de Windows y datos ----------
@@ -1779,6 +1864,7 @@ namespace VisorFotos
         [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] public static extern int StrCmpLogicalW(string a, string b);
         [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern int GetFileAttributes(string path);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool DeleteFile(string path);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr h);

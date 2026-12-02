@@ -147,17 +147,11 @@ namespace VisorFotos
 
         public static Button MakeButton(string text, bool primary)
         {
-            var b = new Button();
+            // dibujado a mano (DarkControls.cs): esquinas redondeadas y estados propios
+            var b = new RoundButton();
             b.Text = text;
-            b.FlatStyle = FlatStyle.Flat;
+            b.Primary = primary;
             b.Font = primary ? UIBold : UI;
-            b.ForeColor = primary ? Color.Black : Text;
-            b.BackColor = primary ? Accent : Input;
-            b.FlatAppearance.BorderColor = primary ? Accent : Border;
-            b.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(120, 210, 255) : Hover;
-            b.FlatAppearance.MouseDownBackColor = primary ? Color.FromArgb(60, 160, 220) : Pressed;
-            b.Cursor = Cursors.Hand;
-            b.UseVisualStyleBackColor = false;
             return b;
         }
     }

@@ -11,7 +11,7 @@ namespace VisorFotos
         public float Aspect { get { return view.Aspect; } }
 
         readonly CropView view = new CropView();
-        readonly ComboBox cbAspect = new ComboBox();
+        readonly ComboBox cbAspect = new DarkComboBox();
         readonly Button btnVert, btnHorz;
         readonly Label lblInfo = new Label();
         bool landscape;
@@ -40,7 +40,6 @@ namespace VisorFotos
 
             var top = new Panel { Dock = DockStyle.Top, Height = Theme.S(52), BackColor = Theme.Panel };
             var lbl = new Label { Text = "Proporción", AutoSize = true, ForeColor = Theme.TextDim, Location = new Point(Theme.S(16), Theme.S(17)) };
-            Theme.DarkCombo(cbAspect);
             cbAspect.Items.AddRange(AspectNames);
             cbAspect.Location = new Point(Theme.S(96), Theme.S(13));
             cbAspect.Width = Theme.S(210);
@@ -123,8 +122,8 @@ namespace VisorFotos
         {
             bool free = cbAspect.SelectedIndex <= 0;
             btnVert.Enabled = btnHorz.Enabled = !free;
-            btnVert.BackColor = !free && !landscape ? Theme.AccentDark : Theme.Input;
-            btnHorz.BackColor = !free && landscape ? Theme.AccentDark : Theme.Input;
+            ((RoundButton)btnVert).Checked = !free && !landscape;
+            ((RoundButton)btnHorz).Checked = !free && landscape;
         }
 
         void UpdateInfo()

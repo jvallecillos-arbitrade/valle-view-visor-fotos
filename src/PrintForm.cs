@@ -25,13 +25,22 @@ namespace VisorFotos
 
         readonly PagePreview preview = new PagePreview();
         readonly Panel side = new Panel();
-        readonly ComboBox cbPrinter = new ComboBox(), cbPaper = new ComboBox(), cbPreset = new ComboBox();
+        readonly ComboBox cbPrinter = new DarkComboBox(), cbPaper = new DarkComboBox(), cbPreset = new DarkComboBox(), cbLayout = new DarkComboBox();
         readonly NumericUpDown nudCopies = new NumericUpDown(), nudW = new NumericUpDown(), nudH = new NumericUpDown(),
-                               nudX = new NumericUpDown(), nudY = new NumericUpDown(), nudMargin = new NumericUpDown();
-        readonly CheckBox chkLock = new CheckBox(), chkFill = new CheckBox(), chkAnnots = new CheckBox(), chkMarks = new CheckBox(), chkBorder = new CheckBox();
-        readonly Label lblCrop = new Label(), lblDpi = new Label(), lblWarn = new Label(), lblPaperInfo = new Label();
-        Button btnPortrait, btnLandscape, btnPrint;
+                               nudX = new NumericUpDown(), nudY = new NumericUpDown(), nudMargin = new NumericUpDown(),
+                               nudCols = new NumericUpDown(), nudRows = new NumericUpDown(), nudGap = new NumericUpDown();
+        readonly CheckBox chkLock = new DarkCheck(), chkFill = new DarkCheck(), chkAnnots = new DarkCheck(), chkMarks = new DarkCheck(), chkBorder = new DarkCheck();
+        readonly Label lblCrop = new Label(), lblDpi = new Label(), lblWarn = new Label(), lblPaperInfo = new Label(), lblLayout = new Label();
+        Label lblCopies, lblPosHint;
+        readonly Segmented segOrient = new Segmented("Vertical", "Horizontal");
+        readonly List<Control> posControls = new List<Control>(), gridControls = new List<Control>();
+        Button btnPrint;
         bool updating;
+
+        // varias fotos por hoja: null = una sola foto, colocada a mano
+        List<RectangleF> cells;
+        int lastLayout;
+        static readonly int[] PerPage = { 2, 3, 4, 6, 8, 9, 10, 12, 15, 16, 20, 24, 30 };
 
         struct Preset { public string Name; public float A, B; public int Kind; } // Kind 0 personalizado, 1 ajustar, 2 página completa, 3 tamaño
         static readonly Preset[] Presets = {
@@ -83,6 +92,12 @@ namespace VisorFotos
             chkAnnots.Checked = this.annots.Count > 0;
             chkAnnots.Enabled = this.annots.Count > 0;
             chkFill.Checked = Settings.GetBool("print.fill", true);
+            updating = true;
+            nudGap.Value = (decimal)Math.Max(0, Math.Min(5, Settings.GetFloat("print.gap", 0.3f)));
+            nudCols.Value = Math.Max(1, Math.Min(10, Settings.GetInt("print.cols", 2)));
+            nudRows.Value = Math.Max(1, Math.Min(10, Settings.GetInt("print.rows", 2)));
+            cbLayout.SelectedIndex = 0;
+            updating = false;
 
             landscape = source.Width > source.Height;
             ApplyPaper();
@@ -100,15 +115,24 @@ namespace VisorFotos
 
         // ================= interfaz =================
         int y;
-        int Inner { get { return Theme.S(360) - SystemInformation.VerticalScrollBarWidth - Theme.S(36); } }
-        int Left0 { get { return Theme.S(18); } }
+        int Inner { get { return Theme.S(372) - SystemInformation.VerticalScrollBarWidth - Theme.S(40); } }
+        int Left0 { get { return Theme.S(20); } }
+        bool firstHeader = true;
 
+        // título de sección; las secciones se separan con una línea fina
         void Header(string t)
         {
-            y += Theme.S(y == Theme.S(14) ? 0 : 14);
-            var l = new Label { Text = t, Font = Theme.UITitle, ForeColor = Theme.Text, AutoSize = true, Location = new Point(Left0, y) };
+            if (!firstHeader)
+            {
+                y += Theme.S(14);
+                side.Controls.Add(new Label { BackColor = Theme.Line, Location = new Point(Left0, y), Size = new Size(Inner, 1) });
+                y += Theme.S(14);
+            }
+            else y += Theme.S(4);
+            firstHeader = false;
+            var l = new Label { Text = t, Font = Theme.UITitle, ForeColor = Theme.Text, AutoSize = true, Location = new Point(Left0 - Theme.S(2), y) };
             side.Controls.Add(l);
-            y += Theme.S(28);
+            y += Theme.S(30);
         }
 
         Label SmallLabel(string t, int x, int yy)
@@ -120,185 +144,233 @@ namespace VisorFotos
 
         void StyleCombo(ComboBox c)
         {
-            Theme.DarkCombo(c);
+            c.ItemHeight = Theme.S(24);
             c.MaxDropDownItems = 16;
         }
 
         void StyleNud(NumericUpDown n, decimal min, decimal max, int dec, decimal inc)
         {
             n.Minimum = min; n.Maximum = max; n.DecimalPlaces = dec; n.Increment = inc;
-            n.BackColor = Theme.Input; n.ForeColor = Theme.Text; n.BorderStyle = BorderStyle.FixedSingle;
             n.TextAlign = HorizontalAlignment.Right;
+        }
+
+        NumField AddNum(NumericUpDown n, int x, int yy, int w)
+        {
+            var f = new NumField(n);
+            f.SetBounds(x, yy, w, Theme.S(30));
+            side.Controls.Add(f);
+            return f;
         }
 
         void StyleCheck(CheckBox c, string text)
         {
-            c.Text = text; c.AutoSize = true; c.ForeColor = Theme.Text; c.FlatStyle = FlatStyle.Flat;
-            c.FlatAppearance.BorderColor = Theme.Border; c.FlatAppearance.CheckedBackColor = Theme.AccentDark;
+            c.Text = text; c.AutoSize = false;
+            c.Size = new Size(Inner, Theme.S(26));
         }
 
         void BuildSide()
         {
             side.Dock = DockStyle.Right;
-            side.Width = Theme.S(360);
+            side.Width = Theme.S(372);
             side.BackColor = Theme.Panel;
             side.AutoScroll = true;
             int W = Inner, L = Left0;
-            int rowH = Theme.S(30);
-            y = Theme.S(14);
+            int rowH = Theme.S(30), gapS = Theme.S(8);
+            int half = (W - gapS) / 2;
+            y = Theme.S(16);
 
             // --- Impresora ---
             Header("Impresora");
             StyleCombo(cbPrinter);
             cbPrinter.SetBounds(L, y, W, rowH); side.Controls.Add(cbPrinter);
             cbPrinter.SelectedIndexChanged += (s, e) => { if (!updating) ChangePrinter(cbPrinter.SelectedItem as string); };
-            y += rowH + Theme.S(6);
+            y += rowH + gapS;
             var prefs = Theme.MakeButton("Preferencias de la impresora…", false);
-            prefs.SetBounds(L, y, W, Theme.S(30)); side.Controls.Add(prefs);
+            ((RoundButton)prefs).Ghost = true;
+            prefs.SetBounds(L, y, W, rowH); side.Controls.Add(prefs);
             prefs.Click += (s, e) => OpenPrinterPreferences();
-            y += Theme.S(36);
+            y += rowH;
 
             // --- Papel ---
             Header("Papel");
             StyleCombo(cbPaper);
             cbPaper.SetBounds(L, y, W, rowH); side.Controls.Add(cbPaper);
             cbPaper.SelectedIndexChanged += (s, e) => { if (!updating) { ApplyPaper(); ReapplyAfterPageChange(); } };
-            y += rowH + Theme.S(8);
-            int half = (W - Theme.S(6)) / 2;
-            btnPortrait = Theme.MakeButton("Vertical", false);
-            btnLandscape = Theme.MakeButton("Horizontal", false);
-            btnPortrait.SetBounds(L, y, half, Theme.S(30));
-            btnLandscape.SetBounds(L + half + Theme.S(6), y, half, Theme.S(30));
-            btnPortrait.Click += (s, e) => { landscape = false; ApplyPaper(); ReapplyAfterPageChange(); };
-            btnLandscape.Click += (s, e) => { landscape = true; ApplyPaper(); ReapplyAfterPageChange(); };
-            side.Controls.Add(btnPortrait); side.Controls.Add(btnLandscape);
-            y += Theme.S(38);
-            SmallLabel("Copias", L, y + Theme.S(5));
+            y += rowH + gapS;
+            segOrient.SetBounds(L, y, W - Theme.S(136), Theme.S(32));
+            segOrient.AccessibleName = "Orientación del papel";
+            segOrient.SelectedIndexChanged += (s, e) => { landscape = segOrient.SelectedIndex == 1; ApplyPaper(); ReapplyAfterPageChange(); };
+            side.Controls.Add(segOrient);
+            lblCopies = SmallLabel("Copias", L + W - Theme.S(126), y + Theme.S(8));
             StyleNud(nudCopies, 1, 99, 0, 1);
-            nudCopies.SetBounds(L + W - Theme.S(80), y, Theme.S(80), rowH); side.Controls.Add(nudCopies);
-            y += rowH + Theme.S(4);
+            AddNum(nudCopies, L + W - Theme.S(72), y + Theme.S(1), Theme.S(72));
+            nudCopies.AccessibleName = "Copias";
+            y += Theme.S(32) + gapS;
             lblPaperInfo.AutoSize = false; lblPaperInfo.ForeColor = Theme.TextDim; lblPaperInfo.Font = Theme.UISmall;
-            lblPaperInfo.SetBounds(L, y, W, Theme.S(34)); side.Controls.Add(lblPaperInfo);
-            y += Theme.S(34);
+            lblPaperInfo.SetBounds(L, y, W, Theme.S(32)); side.Controls.Add(lblPaperInfo);
+            y += Theme.S(32);
 
             // --- Recorte ---
             Header("Recorte");
             var btnCrop = Theme.MakeButton("Recortar foto…", false);
-            btnCrop.SetBounds(L, y, half, Theme.S(30)); side.Controls.Add(btnCrop);
+            btnCrop.SetBounds(L, y, half, rowH); side.Controls.Add(btnCrop);
             btnCrop.Click += (s, e) => OpenCrop();
             var btnNoCrop = Theme.MakeButton("Quitar recorte", false);
-            btnNoCrop.SetBounds(L + half + Theme.S(6), y, half, Theme.S(30)); side.Controls.Add(btnNoCrop);
+            btnNoCrop.SetBounds(L + half + gapS, y, half, rowH); side.Controls.Add(btnNoCrop);
             btnNoCrop.Click += (s, e) => { cropAspectLock = 0; SetCrop(new Rectangle(0, 0, source.Width, source.Height), true); };
-            y += Theme.S(36);
-            lblCrop.AutoSize = false; lblCrop.ForeColor = Theme.TextDim; lblCrop.SetBounds(L, y, W, Theme.S(20)); side.Controls.Add(lblCrop);
-            y += Theme.S(22);
+            y += rowH + Theme.S(6);
+            lblCrop.AutoSize = false; lblCrop.ForeColor = Theme.TextDim; lblCrop.Font = Theme.UISmall; lblCrop.SetBounds(L, y, W, Theme.S(20)); side.Controls.Add(lblCrop);
+            y += Theme.S(20);
+
+            // --- Varias por hoja ---
+            Header("Fotos por hoja");
+            StyleCombo(cbLayout);
+            cbLayout.Items.Add("Una por hoja");
+            cbLayout.Items.Add("Las que quepan del tamaño elegido");
+            foreach (int n in PerPage) cbLayout.Items.Add(n + " por hoja");
+            cbLayout.Items.Add("Columnas y filas a mano");
+            cbLayout.SetBounds(L, y, W, rowH); side.Controls.Add(cbLayout);
+            cbLayout.SelectedIndexChanged += (s, e) => { if (!updating) OnLayoutChanged(); };
+            y += rowH + gapS;
+            int sw = Theme.S(66);
+            gridControls.Add(SmallLabel("Columnas", L, y));
+            gridControls.Add(SmallLabel("Filas", L + sw + Theme.S(20), y));
+            gridControls.Add(SmallLabel("Separación", L + 2 * sw + Theme.S(40), y));
+            y += Theme.S(20);
+            StyleNud(nudCols, 1, 10, 0, 1); StyleNud(nudRows, 1, 10, 0, 1); StyleNud(nudGap, 0m, 5m, 1, 0.1m);
+            nudCols.AccessibleName = "Columnas"; nudRows.AccessibleName = "Filas"; nudGap.AccessibleName = "Separación entre fotos en cm";
+            gridControls.Add(AddNum(nudCols, L, y, sw));
+            var times = new Label { Text = "×", AutoSize = true, ForeColor = Theme.TextDim, Location = new Point(L + sw + Theme.S(5), y + Theme.S(6)) };
+            side.Controls.Add(times); gridControls.Add(times);
+            gridControls.Add(AddNum(nudRows, L + sw + Theme.S(20), y, sw));
+            gridControls.Add(AddNum(nudGap, L + 2 * sw + Theme.S(40), y, Theme.S(70)));
+            gridControls.Add(SmallLabel("cm", L + 2 * sw + Theme.S(114), y + Theme.S(7)));
+            // al tocar columnas o filas se pasa a «a mano»
+            EventHandler grid = (s, e) =>
+            {
+                if (updating) return;
+                Settings.SetInt("print.cols", (int)nudCols.Value); Settings.SetInt("print.rows", (int)nudRows.Value);
+                if (LayoutKind != 3) { updating = true; cbLayout.SelectedIndex = cbLayout.Items.Count - 1; updating = false; OnLayoutChanged(); }
+                else UpdatePreview();
+            };
+            nudCols.ValueChanged += grid; nudRows.ValueChanged += grid;
+            nudGap.ValueChanged += (s, e) => { if (updating) return; Settings.SetFloat("print.gap", (float)nudGap.Value); UpdatePreview(); };
+            y += rowH + Theme.S(6);
+            lblLayout.AutoSize = false; lblLayout.ForeColor = Theme.TextDim; lblLayout.Font = Theme.UISmall;
+            lblLayout.SetBounds(L, y, W, Theme.S(32)); side.Controls.Add(lblLayout);
+            y += Theme.S(32);
 
             // --- Tamaño ---
-            Header("Tamaño de impresión");
+            Header("Tamaño de cada foto");
             StyleCombo(cbPreset);
             foreach (var p in Presets) cbPreset.Items.Add(p.Name);
             cbPreset.SetBounds(L, y, W, rowH); side.Controls.Add(cbPreset);
             cbPreset.SelectedIndexChanged += (s, e) => { if (!updating) ApplyPreset(); };
-            y += rowH + Theme.S(6);
+            y += rowH + gapS;
             StyleCheck(chkFill, "Recortar para llenar el tamaño exacto");
             chkFill.Location = new Point(L, y); side.Controls.Add(chkFill);
             chkFill.CheckedChanged += (s, e) => { Settings.SetBool("print.fill", chkFill.Checked); if (!updating && cbPreset.SelectedIndex >= 0 && Presets[cbPreset.SelectedIndex].Kind >= 2) ApplyPreset(); };
-            y += Theme.S(28);
-            int nw = Theme.S(92);
+            y += Theme.S(32);
+            int nw = Theme.S(100);
             SmallLabel("Ancho", L, y);
-            SmallLabel("Alto", L + nw + Theme.S(26), y);
+            SmallLabel("Alto", L + nw + Theme.S(22), y);
             y += Theme.S(20);
             StyleNud(nudW, 0.5m, 500m, 1, 0.1m); StyleNud(nudH, 0.5m, 500m, 1, 0.1m);
-            nudW.SetBounds(L, y, nw, rowH);
-            var x = new Label { Text = "×", AutoSize = true, ForeColor = Theme.TextDim, Location = new Point(L + nw + Theme.S(8), y + Theme.S(5)) };
-            nudH.SetBounds(L + nw + Theme.S(26), y, nw, rowH);
-            SmallLabel("cm", L + 2 * nw + Theme.S(32), y + Theme.S(5));
-            side.Controls.Add(nudW); side.Controls.Add(x); side.Controls.Add(nudH);
+            nudW.AccessibleName = "Ancho en cm"; nudH.AccessibleName = "Alto en cm";
+            AddNum(nudW, L, y, nw);
+            side.Controls.Add(new Label { Text = "×", AutoSize = true, ForeColor = Theme.TextDim, Location = new Point(L + nw + Theme.S(6), y + Theme.S(6)) });
+            AddNum(nudH, L + nw + Theme.S(22), y, nw);
+            SmallLabel("cm", L + 2 * nw + Theme.S(30), y + Theme.S(7));
             nudW.ValueChanged += (s, e) => OnSizeEdited(true);
             nudH.ValueChanged += (s, e) => OnSizeEdited(false);
-            y += rowH + Theme.S(6);
+            y += rowH + gapS;
             StyleCheck(chkLock, "Mantener proporción");
             chkLock.Checked = true;
             chkLock.Location = new Point(L, y); side.Controls.Add(chkLock);
             chkLock.CheckedChanged += (s, e) => { preview.Lock = chkLock.Checked; if (chkLock.Checked) OnSizeEdited(true); };
-            y += Theme.S(28);
-            lblDpi.AutoSize = false; lblDpi.SetBounds(L, y, W, Theme.S(20)); side.Controls.Add(lblDpi);
-            y += Theme.S(22);
+            y += Theme.S(30);
+            lblDpi.AutoSize = false; lblDpi.Font = Theme.UISmall; lblDpi.SetBounds(L, y, W, Theme.S(20)); side.Controls.Add(lblDpi);
+            y += Theme.S(20);
 
             // --- Posición ---
             Header("Posición en el papel");
-            SmallLabel("Desde la izquierda", L, y);
-            SmallLabel("Desde arriba", L + nw + Theme.S(26), y);
+            posControls.Add(SmallLabel("Desde la izquierda", L, y));
+            posControls.Add(SmallLabel("Desde arriba", L + nw + Theme.S(22), y));
             y += Theme.S(20);
             StyleNud(nudX, -500m, 500m, 1, 0.1m); StyleNud(nudY, -500m, 500m, 1, 0.1m);
-            nudX.SetBounds(L, y, nw, rowH); nudY.SetBounds(L + nw + Theme.S(26), y, nw, rowH);
-            SmallLabel("cm", L + 2 * nw + Theme.S(32), y + Theme.S(5));
-            side.Controls.Add(nudX); side.Controls.Add(nudY);
+            nudX.AccessibleName = "Desde la izquierda en cm"; nudY.AccessibleName = "Desde arriba en cm";
+            posControls.Add(AddNum(nudX, L, y, nw));
+            posControls.Add(AddNum(nudY, L + nw + Theme.S(22), y, nw));
+            posControls.Add(SmallLabel("cm", L + 2 * nw + Theme.S(30), y + Theme.S(7)));
             nudX.ValueChanged += (s, e) => OnPosEdited();
             nudY.ValueChanged += (s, e) => OnPosEdited();
-            y += rowH + Theme.S(10);
+            y += rowH + Theme.S(12);
 
-            // rejilla de alineación 3x3
-            int cell = Theme.S(30), gx = L, gy = y;
-            string[] arrows = { "↖", "↑", "↗", "←", "•", "→", "↙", "↓", "↘" };
+            // rejilla de alineación 3x3: cada botón enseña una hoja con la foto en ese sitio
+            int cell = Theme.S(32), cg = Theme.S(4), gx = L, gy = y;
             string[] tips = { "Arriba a la izquierda", "Arriba al centro", "Arriba a la derecha", "Centro a la izquierda", "Centrar en la hoja",
                               "Centro a la derecha", "Abajo a la izquierda", "Abajo al centro", "Abajo a la derecha" };
             var tt = new ToolTip();
             for (int i = 0; i < 9; i++)
             {
                 int col = i % 3, row = i / 3;
-                var b = Theme.MakeButton(arrows[i], false);
-                b.Font = new Font("Segoe UI Symbol", 10f);
-                b.Padding = Padding.Empty;
-                b.SetBounds(gx + col * (cell + Theme.S(3)), gy + row * (cell + Theme.S(3)), cell, cell);
+                var b = new RoundButton();
+                b.Glyph = AlignGlyph.For(col, row);
+                b.SetBounds(gx + col * (cell + cg), gy + row * (cell + cg), cell, cell);
                 b.Click += (s, e) => Align(col, row);
                 tt.SetToolTip(b, tips[i]);
                 b.AccessibleName = tips[i];
                 side.Controls.Add(b);
+                posControls.Add(b);
             }
-            int mx = gx + 3 * (cell + Theme.S(3)) + Theme.S(14);
-            SmallLabel("Margen para alinear", mx, gy);
+            int mx = gx + 3 * (cell + cg) + Theme.S(16);
+            SmallLabel("Margen del papel", mx, gy);
             StyleNud(nudMargin, 0m, 5m, 1, 0.1m);
-            nudMargin.SetBounds(mx, gy + Theme.S(22), Theme.S(70), rowH);
-            SmallLabel("cm", mx + Theme.S(76), gy + Theme.S(27));
-            side.Controls.Add(nudMargin);
+            nudMargin.AccessibleName = "Margen del papel en cm";
+            AddNum(nudMargin, mx, gy + Theme.S(22), Theme.S(76));
+            SmallLabel("cm", mx + Theme.S(82), gy + Theme.S(29));
+            var mhint = SmallLabel("Para alinear y para repartir varias fotos.", mx, gy + Theme.S(58));
+            mhint.AutoSize = false; mhint.Font = Theme.UISmall; mhint.SetBounds(mx, gy + Theme.S(58), L + W - mx, Theme.S(34));
             nudMargin.ValueChanged += (s, e) => { Settings.SetFloat("print.margin", (float)nudMargin.Value); UpdatePreview(); };
-            y = gy + 3 * (cell + Theme.S(3)) + Theme.S(4);
-            var hint = SmallLabel("También puedes arrastrar la foto y sus esquinas en la vista previa.", L, y);
-            hint.AutoSize = false; hint.Font = Theme.UISmall; hint.SetBounds(L, y, W, Theme.S(34));
-            y += Theme.S(36);
+            y = gy + 3 * (cell + cg) + Theme.S(6);
+            lblPosHint = SmallLabel("También puedes arrastrar la foto y sus esquinas en la vista previa.", L, y);
+            lblPosHint.AutoSize = false; lblPosHint.Font = Theme.UISmall; lblPosHint.SetBounds(L, y, W, Theme.S(32));
+            y += Theme.S(32);
 
             // --- Opciones ---
             Header("Opciones");
             StyleCheck(chkAnnots, "Incluir anotaciones");
             chkAnnots.Location = new Point(L, y); side.Controls.Add(chkAnnots);
             chkAnnots.CheckedChanged += (s, e) => { RenderThumb(); UpdatePreview(); };
-            y += Theme.S(26);
+            y += Theme.S(28);
             StyleCheck(chkMarks, "Marcas de corte (para recortar con tijera)");
             chkMarks.Location = new Point(L, y); side.Controls.Add(chkMarks);
             chkMarks.CheckedChanged += (s, e) => { Settings.SetBool("print.marks", chkMarks.Checked); UpdatePreview(); };
-            y += Theme.S(26);
+            y += Theme.S(28);
             StyleCheck(chkBorder, "Borde fino alrededor de la foto");
             chkBorder.Location = new Point(L, y); side.Controls.Add(chkBorder);
             chkBorder.CheckedChanged += (s, e) => { Settings.SetBool("print.border", chkBorder.Checked); UpdatePreview(); };
-            y += Theme.S(30);
+            y += Theme.S(32);
             lblWarn.AutoSize = false; lblWarn.ForeColor = Theme.Warn; lblWarn.SetBounds(L, y, W, Theme.S(36)); side.Controls.Add(lblWarn);
             y += Theme.S(40);
 
             side.Controls.Add(new Label { Location = new Point(0, y), Size = new Size(1, 1) });
 
             // --- Botones: fijos abajo, siempre a la vista aunque el panel se desplace ---
-            var footer = new Panel { Dock = DockStyle.Bottom, Height = Theme.S(106), BackColor = Theme.Panel };
+            var footer = new Panel { Dock = DockStyle.Bottom, Height = Theme.S(104), BackColor = Theme.Panel2 };
             footer.Paint += (s, e) => { using (var p = new Pen(Theme.Border)) e.Graphics.DrawLine(p, 0, 0, footer.Width, 0); };
             int fy = Theme.S(14);
+            int FW = W; // alineado con el contenido del panel (que deja sitio a la barra de desplazamiento)
+            int fhalf = (FW - gapS) / 2;
             var winPrev = Theme.MakeButton("Vista previa de Windows", false);
-            winPrev.SetBounds(L, fy, W, Theme.S(32)); footer.Controls.Add(winPrev);
+            ((RoundButton)winPrev).Ghost = true;
+            winPrev.SetBounds(L, fy, FW, Theme.S(30)); footer.Controls.Add(winPrev);
             winPrev.Click += (s, e) => ShowWindowsPreview();
-            fy += Theme.S(40);
+            fy += Theme.S(38);
             var cancel = Theme.MakeButton("Cancelar", false);
             btnPrint = Theme.MakeButton("Imprimir", true);
-            cancel.SetBounds(L, fy, half, Theme.S(38));
-            btnPrint.SetBounds(L + half + Theme.S(6), fy, half, Theme.S(38));
+            cancel.SetBounds(L, fy, fhalf, Theme.S(38));
+            btnPrint.SetBounds(L + fhalf + gapS, fy, fhalf, Theme.S(38));
             cancel.Click += (s, e) => Close();
             btnPrint.Click += (s, e) => DoPrint();
             footer.Controls.Add(cancel); footer.Controls.Add(btnPrint);
@@ -434,8 +506,7 @@ namespace VisorFotos
                 catch { }
             }
             preview.PaperW = pw; preview.PaperH = ph; preview.Printable = printable;
-            btnPortrait.BackColor = !landscape ? Theme.AccentDark : Theme.Input;
-            btnLandscape.BackColor = landscape ? Theme.AccentDark : Theme.Input;
+            segOrient.SelectedIndex = landscape ? 1 : 0;
             float ml = printable.Left, mt = printable.Top, mr = pw - printable.Right, mb = ph - printable.Bottom;
             lblPaperInfo.Text = "Zona no imprimible de la impresora: " + Mm(ml) + " / " + Mm(mt) + " / " + Mm(mr) + " / " + Mm(mb) + " mm (izq / arriba / der / abajo)";
         }
@@ -732,9 +803,149 @@ namespace VisorFotos
             UpdatePreview();
         }
 
+        // ================= varias fotos por hoja =================
+        // 0 una foto, 1 las que quepan del tamaño elegido, 2 un número fijo por hoja, 3 columnas y filas a mano
+        int LayoutKind
+        {
+            get
+            {
+                int i = cbLayout.SelectedIndex;
+                if (i <= 0) return 0;
+                if (i == 1) return 1;
+                return i == cbLayout.Items.Count - 1 ? 3 : 2;
+            }
+        }
+
+        void OnLayoutChanged()
+        {
+            int k = LayoutKind;
+            // al volver de un número fijo (que calcula el tamaño) se recupera el tamaño elegido
+            if ((lastLayout == 2 || lastLayout == 3) && (k == 0 || k == 1))
+            {
+                cells = null;
+                if (Presets[Math.Max(0, cbPreset.SelectedIndex)].Kind != 0) ApplyPreset();
+                else { AlignInternal(1, 1); SyncFromPreview(); }
+            }
+            else if (k == 0 && lastLayout != 0)
+            {
+                cells = null;
+                AlignInternal(1, 1);
+                SyncFromPreview();
+            }
+            lastLayout = k;
+            UpdatePreview();
+        }
+
+        // Calcula dónde va cada foto. En los modos de número fijo también calcula su tamaño.
+        void ComputeLayout()
+        {
+            int k = LayoutKind;
+            if (k == 0) { cells = null; preview.Cells = null; return; }
+            var box = AlignBox();
+            float gap = (float)nudGap.Value * 10f;
+            float aspect = (float)crop.Width / crop.Height;
+            float w, h; int c, r;
+            if (k == 1)
+            {
+                w = preview.Img.Width; h = preview.Img.Height;
+                c = FitCount(box.Width, w, gap); r = FitCount(box.Height, h, gap);
+            }
+            else
+            {
+                if (k == 2) BestGrid(PerPage[cbLayout.SelectedIndex - 2], box, gap, aspect, out c, out r);
+                else { c = (int)nudCols.Value; r = (int)nudRows.Value; }
+                CellSize(box, c, r, gap, aspect, out w, out h);
+            }
+            cells = new List<RectangleF>();
+            if (c > 0 && r > 0 && w >= 1f && h >= 1f)
+            {
+                float x0, sx, y0, sy;
+                Spread(box.Left, box.Width, c, w, gap, out x0, out sx);
+                Spread(box.Top, box.Height, r, h, gap, out y0, out sy);
+                for (int row = 0; row < r; row++)
+                    for (int col = 0; col < c; col++)
+                        cells.Add(new RectangleF(x0 + col * (w + sx), y0 + row * (h + sy), w, h));
+            }
+            bool was = updating;
+            updating = true;
+            if (k != 3)
+            {
+                nudCols.Value = Math.Max(nudCols.Minimum, Math.Min(nudCols.Maximum, c));
+                nudRows.Value = Math.Max(nudRows.Minimum, Math.Min(nudRows.Maximum, r));
+            }
+            if (cells.Count > 0)
+            {
+                preview.Img = cells[0];
+                nudW.Value = Clamp(nudW, w / 10f); nudH.Value = Clamp(nudH, h / 10f);
+                nudX.Value = Clamp(nudX, cells[0].X / 10f); nudY.Value = Clamp(nudY, cells[0].Y / 10f);
+            }
+            updating = was;
+            preview.Cells = cells;
+        }
+
+        // cuántas caben en una dimensión con esa separación entre ellas
+        static int FitCount(float len, float item, float gap)
+        {
+            if (item <= 0) return 0;
+            return Math.Max(0, (int)Math.Floor((len + gap + 0.01f) / (item + gap)));
+        }
+
+        // Reparte el espacio sobrante a partes iguales entre las fotos y los bordes;
+        // si así quedaría menos separación de la pedida, se juntan con esa separación y se centran.
+        static void Spread(float start, float len, int n, float item, float gap, out float first, out float step)
+        {
+            float free = len - n * item;
+            float even = free / (n + 1);
+            if (even >= gap || n == 1) { first = start + even; step = even; }
+            else { first = start + (free - (n - 1) * gap) / 2f; step = gap; }
+        }
+
+        static void CellSize(RectangleF box, int c, int r, float gap, float aspect, out float w, out float h)
+        {
+            float cw = (box.Width - (c - 1) * gap) / c, ch = (box.Height - (r - 1) * gap) / r;
+            w = cw; h = w / aspect;
+            if (h > ch) { h = ch; w = h * aspect; }
+            if (w <= 0 || h <= 0) { w = h = 0; }
+        }
+
+        // la distribución en columnas y filas que da las fotos más grandes
+        static void BestGrid(int n, RectangleF box, float gap, float aspect, out int bc, out int br)
+        {
+            bc = 1; br = n;
+            float best = -1;
+            for (int c = 1; c <= n; c++)
+            {
+                if (n % c != 0) continue;
+                int r = n / c;
+                float w, h;
+                CellSize(box, c, r, gap, aspect, out w, out h);
+                if (w * h > best + 0.01f) { best = w * h; bc = c; br = r; }
+            }
+        }
+
         void UpdatePreview()
         {
-            chkFill.Enabled = Presets[Math.Max(0, cbPreset.SelectedIndex)].Kind >= 2;
+            ComputeLayout();
+            int lk = LayoutKind;
+            bool fixedSize = lk == 2 || lk == 3;
+            int pk = Presets[Math.Max(0, cbPreset.SelectedIndex)].Kind;
+            chkFill.Enabled = !fixedSize && pk >= 2;
+            cbPreset.Enabled = nudW.Enabled = nudH.Enabled = chkLock.Enabled = !fixedSize;
+            foreach (var c in posControls) c.Enabled = lk == 0;
+            lblPosHint.Text = lk == 0 ? "También puedes arrastrar la foto y sus esquinas en la vista previa."
+                                      : "Con varias fotos por hoja se reparten solas en el papel.";
+            lblCopies.Text = lk == 0 ? "Copias" : "Hojas";
+            foreach (var c in gridControls) c.Enabled = lk != 0;
+            if (lk == 0) lblLayout.Text = "Para varias copias en la misma hoja (carné, 4 o 6 por hoja…): se reparten solas.";
+            else if (cells.Count == 0) lblLayout.Text = "";
+            else
+            {
+                string t = cells.Count + (cells.Count == 1 ? " foto de " : " fotos de ") +
+                           (cells[0].Width / 10f).ToString("0.0") + " × " + (cells[0].Height / 10f).ToString("0.0") + " cm  ·  " +
+                           nudCols.Value + (nudCols.Value == 1 ? " columna" : " columnas") + " × " + nudRows.Value + (nudRows.Value == 1 ? " fila" : " filas");
+                if (lk == 1 && cells.Count == 1) t += "\nElige el tamaño de cada foto más abajo (p. ej. Carné).";
+                lblLayout.Text = t;
+            }
             preview.Marks = chkMarks.Checked;
             preview.Border = chkBorder.Checked;
             preview.Lock = chkLock.Checked;
@@ -758,7 +969,13 @@ namespace VisorFotos
             var page = new RectangleF(0, 0, preview.PaperW, preview.PaperH);
             const float tol = 0.2f;
             string warn = "";
-            if (r.Left < -tol || r.Top < -tol || r.Right > page.Right + tol || r.Bottom > page.Bottom + tol)
+            if (cells != null)
+            {
+                if (cells.Count == 0) { warn = "⚠ No cabe ninguna foto: reduce el tamaño, la separación o el margen."; r = RectangleF.Empty; }
+                else { r = cells[0]; foreach (var c in cells) r = RectangleF.Union(r, c); }
+            }
+            if (r.IsEmpty) { }
+            else if (r.Left < -tol || r.Top < -tol || r.Right > page.Right + tol || r.Bottom > page.Bottom + tol)
                 warn = "⚠ La foto se sale del papel: la parte de fuera no se imprimirá.";
             else
             {
@@ -786,6 +1003,7 @@ namespace VisorFotos
 
             Bitmap full = null;
             var rect = preview.Img;
+            var sheet = cells != null ? new List<RectangleF>(cells) : null;
             bool marks = chkMarks.Checked, border = chkBorder.Checked;
             doc.BeginPrint += (s, e) => { full = RenderCrop(0); };
             doc.EndPrint += (s, e) => { if (full != null) { full.Dispose(); full = null; } };
@@ -806,7 +1024,7 @@ namespace VisorFotos
                 }
                 g.PageUnit = GraphicsUnit.Millimeter;
                 g.TranslateTransform(-offX, -offY);
-                PagePreview.DrawPhoto(g, full, rect, marks, border, 0.12f);
+                PagePreview.DrawSheet(g, full, rect, sheet, marks, border, 0.12f);
                 e.HasMorePages = false;
             };
             return doc;
@@ -815,6 +1033,7 @@ namespace VisorFotos
         void DoPrint()
         {
             if (ps == null || !ps.IsValid) { MessageBox.Show(this, "La impresora seleccionada no está disponible.", "Imprimir", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            if (cells != null && cells.Count == 0) { MessageBox.Show(this, "No cabe ninguna foto en el papel con ese tamaño. Reduce el tamaño, la separación o el margen.", "Imprimir", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
             try
             {
                 Cursor = Cursors.WaitCursor;
@@ -887,6 +1106,20 @@ namespace VisorFotos
             Align(col, row);
         }
 
+        // Para pruebas: varias por hoja. perPage 0 = las que quepan del tamaño de presetIndex
+        public void TestLayout(int perPage, int presetIndex, bool marks)
+        {
+            cbPreset.SelectedIndex = presetIndex;
+            chkMarks.Checked = marks;
+            int idx = perPage < 0 ? 0 : perPage == 0 ? 1 : 2 + Array.IndexOf(PerPage, perPage);
+            if (idx < 0) idx = 0;
+            cbLayout.SelectedIndex = idx;
+        }
+
+        public void TestScrollEnd() { side.AutoScrollPosition = new Point(0, side.DisplayRectangle.Height); }
+
+        public string LayoutInfo { get { return lblLayout.Text.Replace("\n", " ") + " | " + lblWarn.Text; } }
+
         protected override void Dispose(bool disposing)
         {
             if (disposing && preview.Thumb != null) { preview.Thumb.Dispose(); preview.Thumb = null; }
@@ -900,6 +1133,7 @@ namespace VisorFotos
         public float PaperW, PaperH;
         public RectangleF Printable, Img, Snap;
         public Bitmap Thumb;
+        public List<RectangleF> Cells; // varias por hoja (se colocan solas: no se arrastran)
         public bool Lock = true, Marks, Border;
         public float Aspect = 1;
         public event EventHandler ImgChanged;
@@ -925,6 +1159,43 @@ namespace VisorFotos
 
         PointF ToMm(Point p) { return new PointF((p.X - origin.X) / scale, (p.Y - origin.Y) / scale); }
         RectangleF ToScr(RectangleF r) { return new RectangleF(origin.X + r.X * scale, origin.Y + r.Y * scale, r.Width * scale, r.Height * scale); }
+
+        // Una foto en «single», o una en cada hueco de «cells». Con varias, las marcas de corte
+        // van por fuera del bloque, en la prolongación de cada borde, para no pisar las fotos vecinas.
+        public static void DrawSheet(Graphics g, Bitmap bmp, RectangleF single, List<RectangleF> cells, bool marks, bool border, float minPen)
+        {
+            if (cells == null) { DrawPhoto(g, bmp, single, marks, border, minPen); return; }
+            foreach (var c in cells) DrawPhoto(g, bmp, c, false, border, minPen);
+            if (!marks || cells.Count == 0) return;
+            var xs = new List<float>(); var ys = new List<float>();
+            RectangleF u = cells[0];
+            foreach (var c in cells)
+            {
+                u = RectangleF.Union(u, c);
+                AddEdge(xs, c.Left); AddEdge(xs, c.Right);
+                AddEdge(ys, c.Top); AddEdge(ys, c.Bottom);
+            }
+            float gap = 2f, len = 5f;
+            using (var p = new Pen(Color.Black, Math.Max(0.15f, minPen)))
+            {
+                foreach (var x in xs)
+                {
+                    g.DrawLine(p, x, u.Top - gap, x, u.Top - gap - len);
+                    g.DrawLine(p, x, u.Bottom + gap, x, u.Bottom + gap + len);
+                }
+                foreach (var y in ys)
+                {
+                    g.DrawLine(p, u.Left - gap, y, u.Left - gap - len, y);
+                    g.DrawLine(p, u.Right + gap, y, u.Right + gap + len, y);
+                }
+            }
+        }
+
+        static void AddEdge(List<float> list, float v)
+        {
+            foreach (var e in list) if (Math.Abs(e - v) < 0.05f) return;
+            list.Add(v);
+        }
 
         public static void DrawPhoto(Graphics g, Bitmap bmp, RectangleF r, bool marks, bool border, float minPen)
         {
@@ -991,11 +1262,17 @@ namespace VisorFotos
             g.SetClip(page);
             g.TranslateTransform(origin.X, origin.Y);
             g.ScaleTransform(scale, scale);
-            DrawPhoto(g, Thumb, Img, Marks, Border, 1f / scale);
+            DrawSheet(g, Thumb, Img, Cells, Marks, Border, 1f / scale);
             g.Restore(st);
 
             using (var p = new Pen(Color.FromArgb(150, 120, 120, 120), 1f) { DashStyle = DashStyle.Dash })
                 g.DrawRectangle(p, pr.X, pr.Y, pr.Width, pr.Height);
+
+            if (Cells != null)
+            {
+                DrawInfo(g, page);
+                return;
+            }
 
             // marco de selección y asas
             var ir = ToScr(Img);
@@ -1026,7 +1303,13 @@ namespace VisorFotos
                 using (var b = new SolidBrush(Color.White)) g.DrawString(txt, Theme.UISmall, b, lr.X + Theme.SF(8), lr.Y + Theme.SF(3));
             }
 
+            DrawInfo(g, page);
+        }
+
+        void DrawInfo(Graphics g, RectangleF page)
+        {
             string pinfo = (PaperW / 10f).ToString("0.#") + " × " + (PaperH / 10f).ToString("0.#") + " cm   ·   rayado: zona que la impresora no puede imprimir";
+            if (Cells != null && Cells.Count > 0) pinfo = Cells.Count + " fotos por hoja   ·   " + pinfo;
             using (var b = new SolidBrush(Theme.TextDim))
             using (var sf = new StringFormat { Alignment = StringAlignment.Center })
                 g.DrawString(pinfo, Theme.UISmall, b, new RectangleF(0, page.Bottom + Theme.SF(12), Width, Theme.SF(20)), sf);
@@ -1044,7 +1327,7 @@ namespace VisorFotos
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.Button != MouseButtons.Left || PaperW <= 0) return;
+            if (e.Button != MouseButtons.Left || PaperW <= 0 || Cells != null) return;
             Layout_();
             startMm = ToMm(e.Location); startImg = Img;
             if (HitCorner(e.Location, out cx, out cy)) mode = 2;
@@ -1057,6 +1340,7 @@ namespace VisorFotos
         {
             base.OnMouseMove(e);
             if (PaperW <= 0) return;
+            if (Cells != null) { Cursor = Cursors.Default; return; }
             Layout_();
             if (mode == 0)
             {

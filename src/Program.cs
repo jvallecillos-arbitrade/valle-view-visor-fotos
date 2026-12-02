@@ -10,8 +10,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("ValleView")]
 [assembly: AssemblyProduct("ValleView")]
 [assembly: AssemblyDescription("Ver, anotar e imprimir fotos")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyFileVersion("1.5.0.0")]
 
 namespace VisorFotos
 {
@@ -223,6 +223,25 @@ namespace VisorFotos
                     {
                         Shot(pf, Path.Combine(dir, "6-print-10x15.png"));
                         using (var p = pf.RenderPreviewPage(4f)) p.Save(Path.Combine(dir, "7-page-10x15.png"), ImageFormat.Png);
+                        // varias por hoja: carné (las que quepan) y 4 por hoja
+                        var info = new System.Text.StringBuilder();
+                        pf.TestLayout(0, 3, true);
+                        Shot(pf, Path.Combine(dir, "6b-print-carne.png"));
+                        using (var p = pf.RenderPreviewPage(4f)) p.Save(Path.Combine(dir, "7b-page-carne.png"), ImageFormat.Png);
+                        info.AppendLine("carné: " + pf.LayoutInfo);
+                        pf.TestLayout(4, 3, false);
+                        Shot(pf, Path.Combine(dir, "6c-print-4.png"));
+                        using (var p = pf.RenderPreviewPage(4f)) p.Save(Path.Combine(dir, "7c-page-4.png"), ImageFormat.Png);
+                        info.AppendLine("4: " + pf.LayoutInfo);
+                        pf.TestLayout(6, 3, true);
+                        using (var p = pf.RenderPreviewPage(4f)) p.Save(Path.Combine(dir, "7d-page-6.png"), ImageFormat.Png);
+                        info.AppendLine("6: " + pf.LayoutInfo);
+                        if (Environment.GetEnvironmentVariable("VISOR_TEST_PDF") == "1")
+                            pf.TestPrintPdf(Path.Combine(dir, "9b-varias.pdf"));
+                        File.WriteAllText(Path.Combine(dir, "varias.txt"), info.ToString());
+                        pf.TestLayout(-1, 5, true); // vuelve a una por hoja
+                        pf.TestScrollEnd();
+                        Shot(pf, Path.Combine(dir, "6d-print-abajo.png"));
                         if (Environment.GetEnvironmentVariable("VISOR_TEST_PDF") == "1")
                         {
                             pf.TestSetup(5, 2, 2, true); // abajo a la derecha
