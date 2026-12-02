@@ -252,9 +252,10 @@ namespace VisorFotos
                     "«Guardar copia» deja intacto el original. «Sobrescribir» reemplaza «IMG_2041.jpg» y no se puede deshacer.",
                     new[] { "Guardar copia…", "Sobrescribir", "Cancelar" }, 0),
                 KeyRecordForm.ForTest(true),
-                KeyRecordForm.ForTest(false)
+                KeyRecordForm.ForTest(false),
+                new AboutForm()
             };
-            string[] names = { "dlg-guardar.png", "dlg-bienvenida.png", "dlg-tecla.png" };
+            string[] names = { "dlg-guardar.png", "dlg-bienvenida.png", "dlg-tecla.png", "dlg-acerca.png" };
             for (int i = 0; i < forms.Length; i++)
             {
                 // se muestran fuera de la pantalla para que se creen sus controles

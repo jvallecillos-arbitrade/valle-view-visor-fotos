@@ -624,6 +624,7 @@ namespace VisorFotos
 
             AddMenu(Installer.IsInstalled ? "Usar como visor predeterminado…" : "Instalar en este equipo…", "", InstallerMenu);
             AddMenu("Atajos de teclado", "F1", ShowHelp);
+            AddMenu("Acerca de " + Installer.AppName + " y novedades", "", () => AboutForm.ShowFor(this));
         }
 
         void ChooseSnipFolder()

@@ -533,6 +533,8 @@ namespace VisorFotos
             snipToggle = MenuItem(menu, "", () => Toggle("snip.enabled"));
             previewToggle = MenuItem(menu, "Vista previa con Espacio en el Explorador", () => Toggle("preview.enabled"));
             MenuItem(menu, "Cambiar tecla de recorte…", () => ChangeKey(false));
+            menu.Items.Add(new ToolStripSeparator());
+            MenuItem(menu, "Acerca de " + Installer.AppName + " y novedades", () => AboutForm.ShowFor(null));
 
             icon = new NotifyIcon();
             icon.Icon = Program.AppIcon ?? SystemIcons.Application;
