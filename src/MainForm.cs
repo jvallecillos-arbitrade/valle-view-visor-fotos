@@ -121,6 +121,7 @@ namespace VisorFotos
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            Theme.NameIconButtons(this);
             Canvas.Focus();
             if (PrintOnStart && Canvas.Image != null) BeginInvoke(new Action(ShowPrint));
         }
@@ -247,6 +248,7 @@ namespace VisorFotos
             b.Image = img;
             b.DisplayStyle = ToolStripItemDisplayStyle.Image;
             b.ToolTipText = tip;
+            b.AccessibleName = tip; // para los lectores de pantalla, que no ven el icono
             b.AutoSize = false;
             b.Size = new Size(Theme.S(34), Theme.S(36));
             b.Margin = new Padding(Theme.S(1), Theme.S(2), Theme.S(1), Theme.S(2));
@@ -539,7 +541,8 @@ namespace VisorFotos
             var snipFolder = new ToolStripMenuItem("Abrir carpeta de recortes");
             snipFolder.Click += (s, e) =>
             {
-                try { Directory.CreateDirectory(SnipHost.Folder); Process.Start("explorer.exe", "\"" + SnipHost.Folder + "\""); } catch { }
+                try { Directory.CreateDirectory(SnipHost.Folder); Process.Start("explorer.exe", "\"" + SnipHost.Folder + "\""); }
+                catch (Exception ex) { Log.Error("Abrir la carpeta de recortes", ex); }
             };
             snip.DropDownItems.AddRange(new ToolStripItem[] { snipOn, snipKey, snipFolder });
             snip.DropDownOpening += (s, e) =>
@@ -552,7 +555,8 @@ namespace VisorFotos
             StyleSub(snip);
             config.DropDownItems.Add(snip);
 
-            var previewOn = new ToolStripMenuItem("Vista previa con Espacio en el Explorador");
+            var preview = new ToolStripMenuItem("Vista previa con Espacio");
+            var previewOn = new ToolStripMenuItem("Activada en el Explorador y el escritorio");
             previewOn.Click += (s, e) =>
             {
                 if (!QuickPreview.Enabled && !Installer.IsInstalled)
@@ -560,14 +564,27 @@ namespace VisorFotos
                     MessageBox.Show(this, "Para usar la vista previa, instala primero " + Installer.AppName + " en este equipo (⋯ › Instalar en este equipo…).", Installer.AppName);
                     return;
                 }
-                SnipHost.SetOption("preview.enabled", !QuickPreview.Enabled);
+                bool on = !QuickPreview.Enabled;
+                SnipHost.SetOption("preview.enabled", on);
+                if (on && QuickPreview.QuickLookRunning)
+                    MessageBox.Show(this, QuickPreview.QuickLookWarning, Installer.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             };
-            config.DropDownItems.Add(previewOn);
-            config.DropDownOpening += (s, e) =>
+            var previewBlur = new ToolStripMenuItem("Cerrarla al hacer clic en otra ventana");
+            previewBlur.Click += (s, e) => SnipHost.SetOption("preview.closeOnBlur", !QuickPreviewForm.CloseOnBlur);
+            preview.DropDownItems.AddRange(new ToolStripItem[] { previewOn, previewBlur });
+            preview.DropDownOpening += (s, e) =>
             {
                 Settings.Load();
                 previewOn.Checked = QuickPreview.Enabled && Installer.IsInstalled;
+                previewBlur.Checked = QuickPreviewForm.CloseOnBlur;
+                previewBlur.Enabled = previewOn.Checked;
             };
+            StyleSub(preview);
+            config.DropDownItems.Add(preview);
+            config.DropDownItems.Add(new ToolStripSeparator());
+            var logItem = new ToolStripMenuItem("Abrir el registro de errores");
+            logItem.Click += (s, e) => Log.OpenFile();
+            config.DropDownItems.Add(logItem);
             StyleSub(config);
             menu.DropDownItems.Add(config);
             UpdateStartViewChecks();
@@ -994,10 +1011,10 @@ namespace VisorFotos
         {
             Canvas.CommitText();
             if (!Canvas.Dirty || Canvas.Image == null) return true;
-            var r = MessageBox.Show(this, "Hay cambios sin guardar en «" + Path.GetFileName(CurrentPath) + "».\n¿Quieres guardarlos?",
-                Installer.AppName, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
-            if (r == DialogResult.Cancel) return false;
-            if (r == DialogResult.No) return true;
+            int r = Choice.Ask(this, Installer.AppName, "Hay cambios sin guardar en «" + Path.GetFileName(CurrentPath) + "».",
+                new[] { "Guardar…", "Descartar cambios", "Cancelar" }, 0);
+            if (r == 2) return false;
+            if (r == 1) return true;
             return SaveCurrent(false);
         }
 
@@ -1008,12 +1025,12 @@ namespace VisorFotos
             string target = CurrentPath;
             if (!saveAs && ImageIO.IsWritable(CurrentPath))
             {
-                var r = MessageBox.Show(this,
+                int r = Choice.Ask(this, "Guardar",
                     "Los cambios (anotaciones y giros) se guardarán dentro de la foto.\n\n" +
-                    "Sí: sobrescribir el original «" + Path.GetFileName(CurrentPath) + "»\nNo: guardar una copia nueva\nCancelar: no guardar",
-                    "Guardar", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
-                if (r == DialogResult.Cancel) return false;
-                if (r == DialogResult.No) saveAs = true;
+                    "«Guardar copia» deja intacto el original. «Sobrescribir» reemplaza «" + Path.GetFileName(CurrentPath) + "» y no se puede deshacer.",
+                    new[] { "Guardar copia…", "Sobrescribir", "Cancelar" }, 0);
+                if (r == 2) return false;
+                if (r == 0) saveAs = true;
             }
             else saveAs = true;
 

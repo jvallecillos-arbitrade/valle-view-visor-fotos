@@ -27,6 +27,26 @@ namespace VisorFotos
 
         public static bool Enabled { get { return Settings.GetBool("preview.enabled", true); } }
 
+        // QuickLook también usa el Espacio en el Explorador: si están los dos, se pelean por la tecla
+        public static bool QuickLookRunning
+        {
+            get
+            {
+                try
+                {
+                    var ps = Process.GetProcessesByName("QuickLook");
+                    foreach (var p in ps) p.Dispose();
+                    return ps.Length > 0;
+                }
+                catch { return false; }
+            }
+        }
+
+        public const string QuickLookWarning =
+            "QuickLook está abierto en este equipo y también usa la tecla Espacio en el Explorador, así que los dos se pelearán por ella.\n\n" +
+            "Para usar la vista previa de ValleView, cierra QuickLook y quítalo del inicio de Windows (o desinstálalo). " +
+            "Si prefieres QuickLook, desactiva la de ValleView en ⋯ › Configuración.";
+
         public IntPtr WindowHandle
         {
             get { return form != null && !form.IsDisposed && form.IsHandleCreated ? form.Handle : IntPtr.Zero; }
@@ -36,7 +56,8 @@ namespace VisorFotos
         public void FromExplorer(IntPtr fg)
         {
             ExplorerView v = null;
-            try { v = ExplorerView.From(fg); } catch { v = null; }
+            try { v = ExplorerView.From(fg); }
+            catch (Exception ex) { v = null; Log.Error("Leer la selección del Explorador", ex); }
             if (v == null || v.Selected.Count == 0)
             {
                 if (v != null) v.Dispose();
@@ -297,6 +318,7 @@ namespace VisorFotos
             ShowFile(start);
             if (!Visible) Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            shownAt = Environment.TickCount;
             Native.ForceForeground(Handle);
         }
 
@@ -503,12 +525,24 @@ namespace VisorFotos
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 LoadedImage li = null;
-                try { li = ImageIO.Load(p); } catch { li = null; }
+                string why = null;
+                try { li = ImageIO.Load(p); }
+                catch (Exception ex)
+                {
+                    li = null;
+                    why = ex is NotSupportedException ? ex.Message : null;
+                    Log.Error("Vista previa de " + Path.GetFileName(p), ex);
+                }
                 Post(() =>
                 {
                     if (t != token) { if (li != null) li.Bitmap.Dispose(); return; }
                     loading = false;
-                    if (li == null || li.Bitmap == null) { ShowInfo("No se pudo abrir la imagen."); Invalidate(); return; }
+                    if (li == null || li.Bitmap == null)
+                    {
+                        ShowInfo(why != null ? "No se puede mostrar: " + why : "No se pudo abrir la imagen.");
+                        Invalidate();
+                        return;
+                    }
                     image = li.Bitmap;
                     subtitle = image.Width + " × " + image.Height + "  ·  " + ImageIO.FormatSize(li.FileSize);
                     FitTo(image.Size);
@@ -628,10 +662,26 @@ namespace VisorFotos
 
         // ---------- documentos: los visores del panel de vista previa de Windows ----------
 
+        static bool StartsWithPdf(string path)
+        {
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    var b = new byte[5];
+                    return fs.Read(b, 0, 5) == 5 && b[0] == '%' && b[1] == 'P' && b[2] == 'D' && b[3] == 'F' && b[4] == '-';
+                }
+            }
+            catch { return false; }
+        }
+
         bool ShowHandler(string ext)
         {
             Guid clsid;
-            if (!PreviewHandlerView.Find(ext, out clsid)) return false;
+            // los .ai llevan dentro un PDF: el visor de PDF los muestra ajustados a la mesa de trabajo, mucho más grandes
+            // que el de Illustrator, que dibuja todo el lienzo
+            if ((ext == ".ai" || ext == ".ait") && StartsWithPdf(current) && PreviewHandlerView.Find(".pdf", out clsid)) { }
+            else if (!PreviewHandlerView.Find(ext, out clsid)) return false;
             subtitle = ShellFile.Describe(current);
             FitTo(DocumentSize);
             var hv = new PreviewHandlerView();
@@ -651,6 +701,7 @@ namespace VisorFotos
                 if (!ok)
                 {
                     why = hv.LastError + " " + why;
+                    Log.Warn("El visor de Windows no pudo mostrar " + Path.GetFileName(p) + ": " + why.Trim());
                     string td = Environment.GetEnvironmentVariable("VISOR_TEST");
                     if (!string.IsNullOrEmpty(td)) try { File.WriteAllText(Path.Combine(td, "vistaprevia-handler.txt"), p + "\r\n" + why); } catch { }
                     ClearContent();
@@ -675,13 +726,29 @@ namespace VisorFotos
             string p = current;
             int t = token;
             int px = Theme.S(256);
+            var wa = WorkArea;
+            int bigPx = Math.Min(Theme.S(1280), Math.Max(wa.Width, wa.Height));
+            bool isFile = File.Exists(p);
             var th = new Thread(() =>
             {
                 Bitmap b = null;
-                try { b = ShellFile.Thumbnail(p, px); }
+                bool big = false;
+                try
+                {
+                    // si el programa del formato da una miniatura de verdad (Illustrator, InDesign…), se pide grande
+                    if (isFile)
+                    {
+                        b = ShellFile.Thumbnail(p, bigPx, 0x08 /*SIIGBF_THUMBNAILONLY*/);
+                        if (b != null && Math.Max(b.Width, b.Height) <= Theme.S(300)) { b.Dispose(); b = null; }
+                        big = b != null;
+                    }
+                }
+                catch { b = null; }
+                try { if (b == null) b = ShellFile.Thumbnail(p, px, 0); }
                 catch (Exception ex)
                 {
                     b = null;
+                    Log.Error("Miniatura de " + Path.GetFileName(p), ex);
                     string td = Environment.GetEnvironmentVariable("VISOR_TEST");
                     if (!string.IsNullOrEmpty(td)) try { File.WriteAllText(Path.Combine(td, "vistaprevia-miniatura.txt"), ex.ToString()); } catch { }
                 }
@@ -689,6 +756,7 @@ namespace VisorFotos
                 {
                     if (t != token || kind != Kind.Info) { if (b != null) b.Dispose(); return; }
                     thumb = b;
+                    if (big) FitTo(new Size(b.Width, b.Height + Theme.S(message != null ? 112 : 86)));
                     Invalidate();
                 }, () => { if (b != null) b.Dispose(); });
             });
@@ -735,10 +803,37 @@ namespace VisorFotos
             catch { ifClosed(); }
         }
 
+        // ---------- cerrar al hacer clic fuera ----------
+
+        public static bool CloseOnBlur { get { return Settings.GetBool("preview.closeOnBlur", true); } }
+        int shownAt;
+        bool blurClosed;
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            if (!CloseOnBlur || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VISOR_TEST"))) return;
+            // se mira un momento después qué ventana ha quedado delante
+            var t = new System.Windows.Forms.Timer { Interval = 150 };
+            t.Tick += (s, a) =>
+            {
+                t.Dispose();
+                if (IsDisposed || !Visible || unchecked(Environment.TickCount - shownAt) < 600) return;
+                IntPtr fg = W.GetForegroundWindow();
+                if (fg == IntPtr.Zero || fg == Handle) return;
+                // los visores de documentos (Word, PDF…) son ventanas hijas de esta, aunque sean de otro proceso
+                if (W.GetAncestor(fg, 2 /*GA_ROOT*/) == Handle || W.GetAncestor(fg, 3 /*GA_ROOTOWNER*/) == Handle) return;
+                blurClosed = true;
+                Close();
+            };
+            t.Start();
+        }
+
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             ClearContent();
-            IntPtr back = source != null ? source.Window : IntPtr.Zero;
+            // si se cerró por hacer clic en otra ventana, no se le quita el foco
+            IntPtr back = source != null && !blurClosed ? source.Window : IntPtr.Zero;
             if (source != null) { source.Dispose(); source = null; }
             base.OnFormClosed(e);
             if (back != IntPtr.Zero && W.IsWindow(back)) W.SetForegroundWindow(back);
@@ -971,7 +1066,9 @@ namespace VisorFotos
         }
 
         // miniatura (o icono grande) conservando la transparencia
-        public static Bitmap Thumbnail(string path, int px)
+        public static Bitmap Thumbnail(string path, int px) { return Thumbnail(path, px, 0); }
+
+        public static Bitmap Thumbnail(string path, int px, int flags)
         {
             object o;
             Guid iid = typeof(Shell.IShellItemImageFactory).GUID;
@@ -980,7 +1077,7 @@ namespace VisorFotos
             IntPtr hbm;
             try
             {
-                if (f.GetImage(new W.SIZE { cx = px, cy = px }, 0, out hbm) != 0 || hbm == IntPtr.Zero) return null;
+                if (f.GetImage(new W.SIZE { cx = px, cy = px }, flags, out hbm) != 0 || hbm == IntPtr.Zero) return null;
             }
             finally { Marshal.ReleaseComObject(f); }
             try
@@ -1191,8 +1288,13 @@ namespace VisorFotos
             Mf.IMFPMediaPlayer p;
             int hr;
             try { hr = Mf.MFPCreateMediaPlayer(file, 1, 0, callback, video.Handle, out p); }
-            catch { hr = -1; p = null; }
-            if (hr != 0 || p == null) { Fail(); return; }
+            catch (Exception ex) { hr = -1; p = null; Log.Error("Abrir el vídeo " + Path.GetFileName(file), ex); }
+            if (hr != 0 || p == null)
+            {
+                Log.Warn("Media Foundation no pudo abrir " + Path.GetFileName(file) + " (0x" + hr.ToString("X8") + ").");
+                Fail();
+                return;
+            }
             player = p;
             try { player.SetBorderColor(ColorTranslator.ToWin32(Theme.CanvasBg)); } catch { }
             playing = true;

@@ -74,7 +74,7 @@ namespace VisorFotos
                 SyncFromPreview();
             };
             Controls.Add(preview);
-            Controls.Add(side);
+            Controls.Add(right);
 
             LoadPrinters();
             chkMarks.Checked = Settings.GetBool("print.marks", false);
@@ -253,6 +253,7 @@ namespace VisorFotos
                 b.SetBounds(gx + col * (cell + Theme.S(3)), gy + row * (cell + Theme.S(3)), cell, cell);
                 b.Click += (s, e) => Align(col, row);
                 tt.SetToolTip(b, tips[i]);
+                b.AccessibleName = tips[i];
                 side.Controls.Add(b);
             }
             int mx = gx + 3 * (cell + Theme.S(3)) + Theme.S(14);
@@ -284,22 +285,33 @@ namespace VisorFotos
             lblWarn.AutoSize = false; lblWarn.ForeColor = Theme.Warn; lblWarn.SetBounds(L, y, W, Theme.S(36)); side.Controls.Add(lblWarn);
             y += Theme.S(40);
 
-            // --- Botones ---
+            side.Controls.Add(new Label { Location = new Point(0, y), Size = new Size(1, 1) });
+
+            // --- Botones: fijos abajo, siempre a la vista aunque el panel se desplace ---
+            var footer = new Panel { Dock = DockStyle.Bottom, Height = Theme.S(106), BackColor = Theme.Panel };
+            footer.Paint += (s, e) => { using (var p = new Pen(Theme.Border)) e.Graphics.DrawLine(p, 0, 0, footer.Width, 0); };
+            int fy = Theme.S(14);
             var winPrev = Theme.MakeButton("Vista previa de Windows", false);
-            winPrev.SetBounds(L, y, W, Theme.S(32)); side.Controls.Add(winPrev);
+            winPrev.SetBounds(L, fy, W, Theme.S(32)); footer.Controls.Add(winPrev);
             winPrev.Click += (s, e) => ShowWindowsPreview();
-            y += Theme.S(40);
+            fy += Theme.S(40);
             var cancel = Theme.MakeButton("Cancelar", false);
             btnPrint = Theme.MakeButton("Imprimir", true);
-            cancel.SetBounds(L, y, half, Theme.S(38));
-            btnPrint.SetBounds(L + half + Theme.S(6), y, half, Theme.S(38));
+            cancel.SetBounds(L, fy, half, Theme.S(38));
+            btnPrint.SetBounds(L + half + Theme.S(6), fy, half, Theme.S(38));
             cancel.Click += (s, e) => Close();
             btnPrint.Click += (s, e) => DoPrint();
-            side.Controls.Add(cancel); side.Controls.Add(btnPrint);
+            footer.Controls.Add(cancel); footer.Controls.Add(btnPrint);
             CancelButton = cancel;
-            y += Theme.S(54);
-            side.Controls.Add(new Label { Location = new Point(0, y), Size = new Size(1, 1) });
+
+            right.Dock = DockStyle.Right;
+            right.Width = side.Width;
+            side.Dock = DockStyle.Fill;
+            right.Controls.Add(side);   // el primero se acomoda al final: ocupa lo que deja la barra de abajo
+            right.Controls.Add(footer);
         }
+
+        readonly Panel right = new Panel();
 
         // ================= impresora y papel =================
         void LoadPrinters()
@@ -342,18 +354,26 @@ namespace VisorFotos
                 ps.PrinterName = name;
                 pgs = new PageSettings(ps);
                 papers = new List<PaperSize>();
-                try { foreach (PaperSize p in ps.PaperSizes) papers.Add(p); } catch { }
+                // algunos controladores (p. ej. Konica Minolta) añaden un papel sin nombre de 0 × 0: no sirve para nada
+                try
+                {
+                    foreach (PaperSize p in ps.PaperSizes)
+                        if (p.Width > 0 && p.Height > 0 && !string.IsNullOrEmpty((p.PaperName ?? "").Trim())) papers.Add(p);
+                }
+                catch (Exception ex) { Log.Error("Leer los papeles de " + name, ex); }
                 if (papers.Count == 0) papers.Add(new PaperSize("A4", 827, 1169));
                 updating = true;
                 cbPaper.Items.Clear();
                 foreach (var p in papers)
                     cbPaper.Items.Add(p.PaperName + "  (" + Cm(p.Width * 0.254f) + " × " + Cm(p.Height * 0.254f) + " cm)");
-                int idx = papers.FindIndex(p => p.PaperName == wantedPaper);
+                int idx = string.IsNullOrEmpty(wantedPaper) ? -1 : papers.FindIndex(p => p.PaperName == wantedPaper);
                 if (idx < 0)
                 {
                     PaperSize d = null;
                     try { d = ps.DefaultPageSettings.PaperSize; } catch { }
-                    if (d != null) idx = papers.FindIndex(p => p.PaperName == d.PaperName);
+                    if (d != null && !string.IsNullOrEmpty(d.PaperName)) idx = papers.FindIndex(p => p.PaperName == d.PaperName);
+                    // si el predeterminado no tiene nombre, se busca uno del mismo tamaño
+                    if (idx < 0 && d != null && d.Width > 0) idx = papers.FindIndex(p => Math.Abs(p.Width - d.Width) <= 2 && Math.Abs(p.Height - d.Height) <= 2);
                 }
                 if (idx < 0) idx = papers.FindIndex(p => p.Kind == PaperKind.A4);
                 if (idx < 0) idx = 0;

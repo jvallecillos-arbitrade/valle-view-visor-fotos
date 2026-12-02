@@ -9,8 +9,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("ValleView")]
 [assembly: AssemblyProduct("ValleView")]
 [assembly: AssemblyDescription("Ver, anotar e imprimir fotos")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 namespace VisorFotos
 {
@@ -23,6 +23,8 @@ namespace VisorFotos
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            bool background = args.Any(a => a.Equals("/recortes", StringComparison.OrdinalIgnoreCase));
+            Log.Start(background ? "recortes" : "visor", args);
             Theme.Init();
             Settings.Load();
             try
@@ -30,9 +32,9 @@ namespace VisorFotos
                 using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("VisorFotos.app.ico"))
                     if (s != null) AppIcon = new Icon(s);
             }
-            catch { }
+            catch (Exception ex) { Log.Error("Cargar el icono", ex); }
 
-            if (args.Any(a => a.Equals("/recortes", StringComparison.OrdinalIgnoreCase)))
+            if (background)
             {
                 SnipHost.Run(args.Any(a => a.Equals("/aviso", StringComparison.OrdinalIgnoreCase)));
                 return;
@@ -41,6 +43,14 @@ namespace VisorFotos
             // prueba: lee lo seleccionado en la ventana que esté delante (Explorador) y lo escribe en <carpeta>\explorador.txt
             string probe = Environment.GetEnvironmentVariable("VISOR_TEST_EXPLORER");
             if (!string.IsNullOrEmpty(probe)) { Tests.ProbeExplorer(probe); return; }
+
+            // prueba: capturas de los diálogos pequeños (guardar, tecla de recorte, aviso de recorte) sin mostrarlos
+            string dialogs = Environment.GetEnvironmentVariable("VISOR_TEST_DIALOGS");
+            if (!string.IsNullOrEmpty(dialogs)) { Tests.Dialogs(dialogs); return; }
+
+            // prueba: pone el gancho de teclado, lo vuelve a poner varias veces y anota el resultado (sin pulsar teclas)
+            string hookTest = Environment.GetEnvironmentVariable("VISOR_TEST_HOOK");
+            if (!string.IsNullOrEmpty(hookTest)) { Tests.Hook(hookTest); return; }
 
             int pv = Array.FindIndex(args, a => a.Equals("/vistaprevia", StringComparison.OrdinalIgnoreCase));
             if (pv >= 0)
@@ -77,6 +87,13 @@ namespace VisorFotos
                 bool installed = Installer.IsInstalled;
                 if (!installed && !Settings.GetBool("install.declined", false)) AskInstall(null, false);
                 else if (installed && !Installer.InstalledIsSameBuild) AskUpdate();
+            }
+
+            // si los recortes o la vista previa están activos pero su proceso no arrancó con Windows, se arranca ahora
+            if (Installer.IsInstalled && SnipHost.ShouldRun && !SnipHost.IsRunning)
+            {
+                Log.Warn("El proceso de recortes y vista previa no estaba en marcha; se arranca.");
+                SnipHost.StartProcess(false);
             }
 
             var form = new MainForm();
@@ -221,6 +238,62 @@ namespace VisorFotos
         }
 
         static CropForm pfCrop;
+
+        public static void Dialogs(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            var forms = new Form[] {
+                new Choice("Guardar", "Los cambios (anotaciones y giros) se guardarán dentro de la foto.\n\n" +
+                    "«Guardar copia» deja intacto el original. «Sobrescribir» reemplaza «IMG_2041.jpg» y no se puede deshacer.",
+                    new[] { "Guardar copia…", "Sobrescribir", "Cancelar" }, 0),
+                KeyRecordForm.ForTest(true),
+                KeyRecordForm.ForTest(false)
+            };
+            string[] names = { "dlg-guardar.png", "dlg-bienvenida.png", "dlg-tecla.png" };
+            for (int i = 0; i < forms.Length; i++)
+            {
+                // se muestran fuera de la pantalla para que se creen sus controles
+                forms[i].StartPosition = FormStartPosition.Manual;
+                forms[i].Location = new Point(-5000, -5000);
+                forms[i].ShowInTaskbar = false;
+                forms[i].Show();
+                Application.DoEvents();
+                try { Shot(forms[i], Path.Combine(dir, names[i])); }
+                catch (Exception ex) { File.AppendAllText(Path.Combine(dir, "error.txt"), names[i] + ": " + ex + "\r\n"); }
+                forms[i].Dispose();
+            }
+            using (var bmp = new Bitmap(900, 500))
+            {
+                using (var g = Graphics.FromImage(bmp)) g.Clear(Color.SteelBlue);
+                foreach (var copied in new[] { true, false })
+                    using (var t = new SnipToast(bmp, @"C:\x.png", true, copied))
+                    {
+                        try { Shot(t, Path.Combine(dir, copied ? "aviso-copiado.png" : "aviso-no-copiado.png")); }
+                        catch (Exception ex) { File.AppendAllText(Path.Combine(dir, "error.txt"), "aviso: " + ex + "\r\n"); }
+                    }
+            }
+        }
+
+        public static void Hook(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            var sb = new System.Text.StringBuilder();
+            var ui = new Control();
+            ui.CreateControl();
+            var h = new KeyHook(ui);
+            h.Start();
+            sb.AppendLine("inicio: " + h.Installed + " error " + h.LastError);
+            for (int i = 1; i <= 3; i++)
+            {
+                h.Installed = false;
+                h.Rehook();
+                for (int w = 0; w < 50 && !h.Installed; w++) System.Threading.Thread.Sleep(20);
+                sb.AppendLine("renovado " + i + ": " + h.Installed + " error " + h.LastError);
+            }
+            sb.AppendLine("pulsación más lenta: " + h.TakeSlowestMs().ToString("0.000") + " ms");
+            h.Stop();
+            File.WriteAllText(Path.Combine(dir, "gancho.txt"), sb.ToString());
+        }
 
         public static void ProbeExplorer(string dir)
         {

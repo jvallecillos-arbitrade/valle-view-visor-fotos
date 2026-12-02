@@ -126,6 +126,25 @@ namespace VisorFotos
             };
         }
 
+        // Los botones de solo icono toman como nombre accesible el texto de su ayuda emergente
+        public static void NameIconButtons(Control root)
+        {
+            var ts = root as ToolStrip;
+            if (ts != null) foreach (ToolStripItem it in ts.Items) NameItem(it);
+            foreach (Control c in root.Controls) NameIconButtons(c);
+        }
+
+        static void NameItem(ToolStripItem it)
+        {
+            if (string.IsNullOrEmpty(it.AccessibleName))
+            {
+                string n = !string.IsNullOrEmpty(it.Text) ? it.Text : it.ToolTipText;
+                if (!string.IsNullOrEmpty(n)) it.AccessibleName = n.Replace("&", "");
+            }
+            var dd = it as ToolStripDropDownItem;
+            if (dd != null && dd.HasDropDownItems) foreach (ToolStripItem sub in dd.DropDownItems) NameItem(sub);
+        }
+
         public static Button MakeButton(string text, bool primary)
         {
             var b = new Button();

@@ -112,6 +112,15 @@ namespace VisorFotos
 
         public KeyHook(Control ui) { this.ui = ui; }
 
+        const uint WM_REHOOK = 0x8001; // WM_APP + 1
+
+        // si se pudo poner el gancho y, si no, el error de Windows
+        public volatile bool Installed;
+        public int LastError;
+        // la pulsación más lenta desde la última consulta (en microsegundos)
+        long slowest;
+        static readonly double TicksToMicros = 1000000.0 / Stopwatch.Frequency;
+
         public void Start()
         {
             var ready = new ManualResetEvent(false);
@@ -119,16 +128,45 @@ namespace VisorFotos
             {
                 threadId = Native.GetCurrentThreadId();
                 proc = HookProc;
-                IntPtr hook = Native.SetWindowsHookEx(WH_KEYBOARD_LL, proc, Native.GetModuleHandle(null), 0);
+                IntPtr hook = Install();
                 ready.Set();
                 Native.MSG m;
-                while (Native.GetMessage(out m, IntPtr.Zero, 0, 0) > 0) { }
+                while (Native.GetMessage(out m, IntPtr.Zero, 0, 0) > 0)
+                {
+                    // Windows retira sin avisar un gancho que una vez tardó en responder: se vuelve a poner de vez en cuando
+                    if (m.message == WM_REHOOK)
+                    {
+                        if (hook != IntPtr.Zero) Native.UnhookWindowsHookEx(hook);
+                        hook = Install();
+                    }
+                }
                 if (hook != IntPtr.Zero) Native.UnhookWindowsHookEx(hook);
             });
             thread.IsBackground = true;
             thread.Name = "Teclado";
             thread.Start();
             ready.WaitOne(2000);
+        }
+
+        IntPtr Install()
+        {
+            IntPtr h = Native.SetWindowsHookEx(WH_KEYBOARD_LL, proc, Native.GetModuleHandle(null), 0);
+            LastError = h == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
+            Installed = h != IntPtr.Zero;
+            return h;
+        }
+
+        // vuelve a poner el gancho desde su propio hilo
+        public void Rehook()
+        {
+            if (thread != null) Native.PostThreadMessage(threadId, WM_REHOOK, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        // devuelve y reinicia el tiempo de la pulsación más lenta, en milisegundos
+        public double TakeSlowestMs()
+        {
+            long t = Interlocked.Exchange(ref slowest, 0);
+            return t * TicksToMicros / 1000.0;
         }
 
         public void Stop()
@@ -145,6 +183,15 @@ namespace VisorFotos
         }
 
         IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam)
+        {
+            long t0 = Stopwatch.GetTimestamp();
+            IntPtr r = Handle(code, wParam, lParam);
+            long dt = Stopwatch.GetTimestamp() - t0;
+            if (dt > slowest) slowest = dt;
+            return r;
+        }
+
+        IntPtr Handle(int code, IntPtr wParam, IntPtr lParam)
         {
             if (code >= 0)
             {
@@ -245,7 +292,7 @@ namespace VisorFotos
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
         public static SnipHost Current;
-        static readonly SnipKey WinShiftS = new SnipKey { Vk = 0x53, Shift = true, Win = true };
+        public static readonly SnipKey WinShiftS = new SnipKey { Vk = 0x53, Shift = true, Win = true };
 
         readonly Control invoker;
         readonly NotifyIcon icon;
@@ -259,7 +306,15 @@ namespace VisorFotos
 
         // ---------- control desde fuera ----------
 
-        public static SnipKey ConfiguredKey { get { return SnipKey.Parse(Settings.Get("snip.key", "")); } }
+        // si se guardó Win+Mayús+S (que ya se recoge siempre), la tecla propia vuelve a ser Impr Pant
+        public static SnipKey ConfiguredKey
+        {
+            get
+            {
+                var k = SnipKey.Parse(Settings.Get("snip.key", ""));
+                return k.Same(WinShiftS) ? SnipKey.PrintScreen : k;
+            }
+        }
         public static bool Enabled { get { return Settings.GetBool("snip.enabled", true); } }
         // el proceso en segundo plano hace falta si están activos los recortes o la vista previa
         public static bool ShouldRun { get { return Enabled || QuickPreview.Enabled; } }
@@ -285,7 +340,8 @@ namespace VisorFotos
         public static void StartProcess(bool welcome)
         {
             if (IsRunning) return;
-            try { Process.Start(Exe, welcome ? "/recortes /aviso" : "/recortes"); } catch { }
+            try { Process.Start(Exe, welcome ? "/recortes /aviso" : "/recortes"); }
+            catch (Exception ex) { Log.Error("Arrancar el proceso de recortes (" + Exe + ")", ex); }
         }
 
         // pide al proceso de recortes que se cierre y espera a que lo haga
@@ -310,7 +366,7 @@ namespace VisorFotos
                     else k.DeleteValue(RunValue, false);
                 }
             }
-            catch { }
+            catch (Exception ex) { Log.Error("Cambiar el arranque con Windows", ex); }
         }
 
         // activa o desactiva «snip.enabled» o «preview.enabled» y deja el proceso en segundo plano como corresponde
@@ -331,7 +387,7 @@ namespace VisorFotos
             bool created;
             using (var m = new Mutex(true, MutexName, out created))
             {
-                if (!created) return;
+                if (!created) { Log.Info("Ya había otro proceso de recortes en marcha; este se cierra."); return; }
                 var host = new SnipHost(welcome);
                 Application.Run(host);
                 GC.KeepAlive(m);
@@ -373,15 +429,78 @@ namespace VisorFotos
             icon.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) TakeSnip(); };
             ApplyOptions();
             hook.Start();
-            icon.Visible = true;
+            if (hook.Installed) Log.Info("Gancho de teclado puesto. Recortes: " + (Enabled ? key.Display() : "no") + ". Vista previa: " + (QuickPreview.Enabled ? "sí" : "no") + ".");
+            else Log.Warn("No se pudo poner el gancho de teclado (error " + hook.LastError + "). Se reintentará.");
+            try { icon.Visible = true; }
+            catch (Exception ex) { Log.Error("Mostrar el icono junto al reloj", ex); }
 
             exitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ExitEventName);
             ThreadPool.RegisterWaitForSingleObject(exitEvent, (s, t) =>
             {
-                try { invoker.BeginInvoke(new Action(Quit)); } catch { }
+                try { invoker.BeginInvoke(new Action(() => { Log.Info("El instalador pide cerrar el proceso."); Quit(); })); } catch { }
             }, null, -1, true);
 
+            // vigilancia del gancho: se vuelve a poner cada 5 minutos, al desbloquear la sesión y al volver de suspensión
+            watchdog = new System.Windows.Forms.Timer { Interval = 5 * 60 * 1000 };
+            watchdog.Tick += (s, e) => CheckHook("periódico");
+            watchdog.Start();
+            sessionSwitch = (s, e) =>
+            {
+                if (e.Reason == SessionSwitchReason.SessionUnlock || e.Reason == SessionSwitchReason.ConsoleConnect || e.Reason == SessionSwitchReason.RemoteConnect)
+                    invoker.BeginInvoke(new Action(() => CheckHook("sesión desbloqueada")));
+            };
+            powerChanged = (s, e) =>
+            {
+                if (e.Mode == PowerModes.Resume) invoker.BeginInvoke(new Action(() => CheckHook("vuelta de suspensión")));
+            };
+            SystemEvents.SessionSwitch += sessionSwitch;
+            SystemEvents.PowerModeChanged += powerChanged;
+            SystemEvents.SessionEnding += (s, e) => Log.Info("Windows se apaga o cierra la sesión (" + e.Reason + ").");
+
             if (welcome) invoker.BeginInvoke(new Action(() => ChangeKey(true)));
+
+            // QuickLook arranca con Windows a la vez que este proceso: se mira un poco después
+            var ql = new System.Windows.Forms.Timer { Interval = 45000 };
+            ql.Tick += (s, e) => { ql.Dispose(); WarnQuickLook(); };
+            ql.Start();
+        }
+
+        bool quickLookWarned;
+
+        void WarnQuickLook()
+        {
+            if (quickLookWarned || !QuickPreview.Enabled || !QuickPreview.QuickLookRunning) return;
+            quickLookWarned = true;
+            Log.Warn("QuickLook está en marcha y también usa el Espacio en el Explorador.");
+            try
+            {
+                icon.ShowBalloonTip(10000, Installer.AppName,
+                    "QuickLook también usa el Espacio en el Explorador. Ciérralo o desactiva la vista previa de " + Installer.AppName + " en este menú.",
+                    ToolTipIcon.Warning);
+            }
+            catch { }
+        }
+
+        readonly System.Windows.Forms.Timer watchdog;
+        readonly SessionSwitchEventHandler sessionSwitch;
+        readonly PowerModeChangedEventHandler powerChanged;
+
+        void CheckHook(string why)
+        {
+            double ms = hook.TakeSlowestMs();
+            if (ms > 50) Log.Warn("Una pulsación tardó " + ms.ToString("0") + " ms en el gancho de teclado.");
+            bool was = hook.Installed;
+            hook.Rehook();
+            // el gancho se vuelve a poner en su hilo; se comprueba un momento después
+            var t = new System.Windows.Forms.Timer { Interval = 300 };
+            t.Tick += (s, e) =>
+            {
+                t.Dispose();
+                if (!hook.Installed) Log.Warn("No se pudo volver a poner el gancho de teclado (" + why + ", error " + hook.LastError + ").");
+                else if (!was) Log.Info("Gancho de teclado puesto de nuevo (" + why + ").");
+                else if (why != "periódico") Log.Info("Gancho de teclado renovado (" + why + ").");
+            };
+            t.Start();
         }
 
         static ToolStripMenuItem MenuItem(ContextMenuStrip menu, string text, Action a)
@@ -431,6 +550,9 @@ namespace VisorFotos
 
         void Quit()
         {
+            watchdog.Stop();
+            SystemEvents.SessionSwitch -= sessionSwitch;
+            SystemEvents.PowerModeChanged -= powerChanged;
             hook.Stop();
             icon.Visible = false;
             foreach (Form f in new List<Form>(EnumerateForms())) { try { f.Close(); } catch { } }
@@ -463,6 +585,8 @@ namespace VisorFotos
             Settings.SetBool(name, on);
             Settings.Save();
             ApplyOptions();
+            if (on && name == "preview.enabled" && QuickPreview.QuickLookRunning)
+                MessageBox.Show(QuickPreview.QuickLookWarning, Installer.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         static void OpenFolder()
@@ -539,6 +663,7 @@ namespace VisorFotos
             }
             catch (Exception ex)
             {
+                Log.Error("Hacer el recorte", ex);
                 try { icon.ShowBalloonTip(4000, Installer.AppName, "No se pudo hacer el recorte: " + ex.Message, ToolTipIcon.Warning); } catch { }
             }
             finally
@@ -548,12 +673,14 @@ namespace VisorFotos
             }
         }
 
-        public static string SaveSnip(Bitmap bmp)
+        public static string SaveSnip(Bitmap bmp) { return SaveSnipIn(Folder, bmp); }
+
+        static string SaveSnipIn(string folder, Bitmap bmp)
         {
-            Directory.CreateDirectory(Folder);
+            Directory.CreateDirectory(folder);
             string baseName = "Recorte " + DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss");
-            string path = Path.Combine(Folder, baseName + ".png");
-            for (int i = 2; File.Exists(path); i++) path = Path.Combine(Folder, baseName + " (" + i + ").png");
+            string path = Path.Combine(folder, baseName + ".png");
+            for (int i = 2; File.Exists(path); i++) path = Path.Combine(folder, baseName + " (" + i + ").png");
             bmp.Save(path, ImageFormat.Png);
             return path;
         }
@@ -571,9 +698,18 @@ namespace VisorFotos
         void Deliver(Bitmap bmp)
         {
             string path = null;
-            try { path = SaveSnip(bmp); } catch { }
-            try { CopyToClipboard(bmp); } catch { }
-            toast = new SnipToast(bmp, path);
+            bool saved = false, copied = false;
+            try { path = SaveSnip(bmp); saved = true; }
+            catch (Exception ex)
+            {
+                Log.Error("Guardar el recorte en " + Folder, ex);
+                // se guarda en la carpeta temporal para poder abrirlo y anotarlo igualmente
+                try { path = SaveSnipIn(Path.Combine(Path.GetTempPath(), "ValleView Recortes"), bmp); }
+                catch (Exception ex2) { Log.Error("Guardar el recorte en la carpeta temporal", ex2); }
+            }
+            try { CopyToClipboard(bmp); copied = true; }
+            catch (Exception ex) { Log.Error("Copiar el recorte al portapapeles", ex); }
+            toast = new SnipToast(bmp, path, saved, copied);
             toast.Open += p => OpenEditor(p);
             toast.ShowNear(Cursor.Position);
         }
@@ -772,15 +908,21 @@ namespace VisorFotos
     class SnipToast : Form
     {
         readonly Bitmap thumb;
+        readonly Bitmap full;    // copia del recorte, solo si hay que reintentar la copia al portapapeles
         readonly string path;
+        readonly bool saved;
+        bool copied, retryFailed;
         readonly System.Windows.Forms.Timer timer;
         int ticks;
-        bool overClose;
+        bool overClose, overRetry;
         public event Action<string> Open;
 
-        public SnipToast(Bitmap bmp, string path)
+        public SnipToast(Bitmap bmp, string path, bool saved, bool copied)
         {
             this.path = path;
+            this.saved = saved;
+            this.copied = copied;
+            if (!copied) full = new Bitmap(bmp);
             int tw = Theme.S(300), th = Theme.S(150);
             float sc = Math.Min(1f, Math.Min(tw / (float)bmp.Width, th / (float)bmp.Height));
             int w = Math.Max(1, (int)(bmp.Width * sc)), h = Math.Max(1, (int)(bmp.Height * sc));
@@ -799,15 +941,46 @@ namespace VisorFotos
             BackColor = Theme.Panel;
             Font = Theme.UI;
             Cursor = Cursors.Hand;
-            Size = new Size(Theme.S(332), Theme.S(16) + Math.Max(h, Theme.S(60)) + Theme.S(64));
-            Text = "Recorte copiado";
+            Size = new Size(Theme.S(copied ? 332 : 400), Theme.S(16) + Math.Max(h, Theme.S(60)) + Theme.S(64));
+            Text = Title;
 
             timer = new System.Windows.Forms.Timer { Interval = 500 };
             timer.Tick += (s, e) =>
             {
                 if (Bounds.Contains(Cursor.Position)) { ticks = 0; return; }
-                if (++ticks >= 16) Close();
+                // si no se copió, el aviso se queda más tiempo para dar ocasión de reintentar
+                if (++ticks >= (this.copied ? 16 : 40)) Close();
             };
+        }
+
+        string Title { get { return copied ? "Recorte copiado" : "No se pudo copiar el recorte"; } }
+
+        string Subtitle
+        {
+            get
+            {
+                if (!copied) return retryFailed ? "El portapapeles sigue ocupado por otro programa" : "El portapapeles está ocupado por otro programa";
+                if (!saved) return path != null ? "No se pudo guardar en Recortes · pulsa para anotarlo" : "No se pudo guardar el archivo";
+                return "Pulsa aquí para anotarlo";
+            }
+        }
+
+        void RetryCopy()
+        {
+            try
+            {
+                SnipHost.CopyToClipboard(full);
+                copied = true;
+                Log.Info("Recorte copiado al reintentar.");
+            }
+            catch (Exception ex)
+            {
+                retryFailed = true;
+                Log.Error("Reintentar la copia del recorte", ex);
+            }
+            ticks = 0;
+            Text = Title;
+            Invalidate();
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -831,20 +1004,23 @@ namespace VisorFotos
         }
 
         Rectangle CloseRect { get { return new Rectangle(Width - Theme.S(36), Theme.S(8), Theme.S(28), Theme.S(28)); } }
+        Rectangle RetryRect { get { return copied ? Rectangle.Empty : new Rectangle(Width - Theme.S(36) - Theme.S(98), Theme.S(8), Theme.S(92), Theme.S(28)); } }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             bool o = CloseRect.Contains(e.Location);
-            if (o != overClose) { overClose = o; Invalidate(); }
+            bool r = RetryRect.Contains(e.Location);
+            if (o != overClose || r != overRetry) { overClose = o; overRetry = r; Invalidate(); }
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
-            if (overClose) { overClose = false; Invalidate(); }
+            if (overClose || overRetry) { overClose = false; overRetry = false; Invalidate(); }
         }
 
         protected override void OnMouseClick(MouseEventArgs e)
         {
+            if (e.Button == MouseButtons.Left && RetryRect.Contains(e.Location)) { RetryCopy(); return; }
             if (e.Button == MouseButtons.Left && !CloseRect.Contains(e.Location))
             {
                 var h = Open;
@@ -864,9 +1040,20 @@ namespace VisorFotos
             using (var b = new SolidBrush(Theme.Accent)) g.FillRectangle(b, 0, 0, Width, Theme.S(3));
 
             int pad = Theme.S(16);
-            using (var b = new SolidBrush(Theme.Text)) g.DrawString("Recorte copiado", Theme.UIBold, b, pad, Theme.S(12));
+            using (var b = new SolidBrush(copied ? Theme.Text : Theme.Warn)) g.DrawString(Title, Theme.UIBold, b, pad, Theme.S(12));
             using (var b = new SolidBrush(Theme.TextDim))
-                g.DrawString("Pulsa aquí para anotarlo", Theme.UISmall ?? Theme.UI, b, pad, Theme.S(34));
+                g.DrawString(Subtitle, Theme.UISmall ?? Theme.UI, b, pad, Theme.S(34));
+
+            // botón para reintentar la copia
+            var rr = RetryRect;
+            if (!rr.IsEmpty)
+            {
+                using (var b = new SolidBrush(overRetry ? Theme.Accent : Theme.Panel2))
+                using (var p = Theme.RoundRect(rr, Theme.S(4))) g.FillPath(b, p);
+                using (var b = new SolidBrush(overRetry ? Color.White : Theme.Text))
+                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawString("Reintentar", Theme.UI, b, rr, sf);
+            }
 
             // botón cerrar
             var cr = CloseRect;
@@ -888,7 +1075,7 @@ namespace VisorFotos
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { timer.Dispose(); thumb.Dispose(); }
+            if (disposing) { timer.Dispose(); thumb.Dispose(); if (full != null) full.Dispose(); }
             base.Dispose(disposing);
         }
     }
@@ -912,6 +1099,10 @@ namespace VisorFotos
             }
         }
 
+        // para las capturas de prueba: la ventana sin mostrarla (no pone el gancho)
+        internal static Form ForTest(bool welcome) { return new KeyRecordForm(SnipKey.PrintScreen, welcome) { testOnly = true }; }
+        bool testOnly;
+
         KeyRecordForm(SnipKey current, bool welcome)
         {
             key = current;
@@ -927,36 +1118,47 @@ namespace VisorFotos
             if (Program.AppIcon != null) Icon = Program.AppIcon;
             ClientSize = new Size(Theme.S(460), Theme.S(230));
 
+            // la primera vez ya viene elegida Impr Pant: basta con aceptar
+            if (welcome && current.IsEmpty) key = SnipKey.PrintScreen;
             var title = new Label
             {
-                Text = welcome ? "¿Con qué tecla haces los recortes?" : "Pulsa la tecla que quieres usar para recortar",
+                Text = welcome ? "Recortes de pantalla con " + key.Display() : "Pulsa la tecla que quieres usar para recortar",
                 Font = Theme.UITitle ?? Theme.UIBold, AutoSize = false,
                 Location = new Point(Theme.S(20), Theme.S(18)), Size = new Size(Theme.S(420), Theme.S(30))
             };
             var info = new Label
             {
-                Text = "Púlsala ahora (por ejemplo, Impr Pant o F7). " + Installer.AppName +
-                       " se quedará con lo que envíe tu teclado y ya no se abrirá la herramienta de recortes de Windows con ella.",
+                Text = welcome
+                    ? "Pulsa " + key.Display() + " cuando quieras recortar una zona de la pantalla. Si prefieres otra tecla, púlsala ahora. Win+Mayús+S también funciona siempre."
+                    : "Púlsala ahora (por ejemplo, Impr Pant o F7). " + Installer.AppName +
+                      " se quedará con lo que envíe tu teclado y ya no se abrirá la herramienta de recortes de Windows con ella.",
                 ForeColor = Theme.TextDim, AutoSize = false,
                 Location = new Point(Theme.S(20), Theme.S(52)), Size = new Size(Theme.S(420), Theme.S(58))
             };
             detected = new Label
             {
-                Text = "Tecla actual: " + current.Display(),
+                Text = "Tecla: " + key.Display(),
                 Font = Theme.UIBold, AutoSize = false, TextAlign = ContentAlignment.MiddleCenter,
                 BackColor = Theme.Panel2, ForeColor = Theme.Text,
                 Location = new Point(Theme.S(20), Theme.S(116)), Size = new Size(Theme.S(420), Theme.S(44))
             };
-            ok = Theme.MakeButton(welcome ? "Usar esta tecla" : "Guardar", true);
+            ok = Theme.MakeButton(welcome ? "Aceptar" : "Guardar", true);
             ok.Size = new Size(Theme.S(140), Theme.S(34));
             ok.Location = new Point(Theme.S(300), Theme.S(178));
             ok.Click += (s, e) => { DialogResult = DialogResult.OK; };
-            var cancel = Theme.MakeButton(welcome ? "Usar Impr Pant" : "Cancelar", false);
+            var cancel = Theme.MakeButton(welcome ? "Volver a Impr Pant" : "Cancelar", false);
             cancel.Size = new Size(Theme.S(140), Theme.S(34));
             cancel.Location = new Point(Theme.S(150), Theme.S(178));
+            cancel.Visible = !welcome;
             cancel.Click += (s, e) =>
             {
-                if (welcome) { key = SnipKey.PrintScreen; DialogResult = DialogResult.OK; }
+                if (welcome)
+                {
+                    key = SnipKey.PrintScreen;
+                    detected.Text = "Tecla: " + key.Display();
+                    detected.ForeColor = Theme.Text;
+                    cancel.Visible = false;
+                }
                 else DialogResult = DialogResult.Cancel;
             };
             Controls.AddRange(new Control[] { title, info, detected, ok, cancel });
@@ -965,10 +1167,18 @@ namespace VisorFotos
             hook = new KeyHook(this);
             hook.Recorded += k =>
             {
+                hook.Recording = true;
+                // Win+Mayús+S ya la recoge siempre la app: elegirla dejaría Impr Pant para Windows
+                if (k.Same(SnipHost.WinShiftS))
+                {
+                    detected.Text = "Win+Mayús+S ya funciona siempre. Pulsa otra tecla o acepta " + key.Display() + ".";
+                    detected.ForeColor = Theme.Warn;
+                    return;
+                }
                 key = k; got = true;
                 detected.Text = "Detectada: " + k.Display() + "   (pulsa otra para cambiarla)";
                 detected.ForeColor = Theme.Accent;
-                hook.Recording = true;
+                if (welcome) cancel.Visible = !k.Same(SnipKey.PrintScreen);
             };
         }
 
@@ -976,6 +1186,7 @@ namespace VisorFotos
         {
             base.OnShown(e);
             Theme.DarkTitleBar(Handle);
+            if (testOnly) return;
             hook.Recording = true;
             hook.Start();
             Native.ForceForeground(Handle);
@@ -991,6 +1202,7 @@ namespace VisorFotos
         protected override bool ProcessDialogKey(Keys keyData)
         {
             if (keyData == Keys.Escape) { DialogResult = DialogResult.Cancel; return true; }
+            if (keyData == Keys.Enter) { DialogResult = DialogResult.OK; return true; }
             return true;
         }
 
