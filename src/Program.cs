@@ -10,8 +10,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("ValleView")]
 [assembly: AssemblyProduct("ValleView")]
 [assembly: AssemblyDescription("Ver, anotar e imprimir fotos")]
-[assembly: AssemblyVersion("1.6.0.0")]
-[assembly: AssemblyFileVersion("1.6.0.0")]
+[assembly: AssemblyVersion("1.6.1.0")]
+[assembly: AssemblyFileVersion("1.6.1.0")]
 
 namespace VisorFotos
 {

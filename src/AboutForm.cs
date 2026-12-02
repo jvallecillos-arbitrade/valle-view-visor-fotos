@@ -18,6 +18,10 @@ namespace VisorFotos
         }
 
         public static readonly Entry[] All = {
+            new Entry { Version = "1.6.1", Date = "2 de diciembre de 2026", Title = "Logotipos oscuros visibles", Items = new[] {
+                "Las imágenes con fondo transparente y contenido oscuro (logotipos negros, SVG, PNG recortados) se ven sobre un fondo claro de cuadros en vez de perderse en el gris de la app.",
+                "La tecla F cambia entre fondo claro y oscuro, también en la vista previa con Espacio. Se elige en ⋯ › Configuración › Fondo de las imágenes transparentes."
+            } },
             new Entry { Version = "1.6.0", Date = "2 de diciembre de 2026", Title = "SVG", Items = new[] {
                 "ValleView abre los SVG y SVGZ (logotipos, iconos, ilustraciones), también en la vista previa con Espacio, con su transparencia.",
                 "Se dibujan con el motor que trae Windows, nítidos para hacer zoom e imprimir, sin ejecutar scripts ni cargar nada de internet.",

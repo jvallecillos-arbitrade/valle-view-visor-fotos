@@ -527,6 +527,24 @@ namespace VisorFotos
             StyleSub(startView);
             config.DropDownItems.Add(startView);
 
+            var alphaBg = new ToolStripMenuItem("Fondo de las imágenes transparentes");
+            var alphaItems = new List<ToolStripMenuItem>();
+            foreach (var opt in new[] {
+                new[] { "auto", "Automático: claro si la imagen es oscura" },
+                new[] { "light", "Claro (cuadros) siempre" },
+                new[] { "dark", "Oscuro siempre" } })
+            {
+                string key = opt[0];
+                var it = new ToolStripMenuItem(opt[1]) { Tag = key };
+                it.Click += (s, e) => SetBackdrop(key);
+                alphaItems.Add(it);
+                alphaBg.DropDownItems.Add(it);
+            }
+            alphaBg.DropDownItems.Add(new ToolStripMenuItem("F cambia entre claro y oscuro") { Enabled = false });
+            alphaBg.DropDownOpening += (s, e) => { foreach (var it in alphaItems) it.Checked = (string)it.Tag == Backdrop.Mode; };
+            StyleSub(alphaBg);
+            config.DropDownItems.Add(alphaBg);
+
             var snip = new ToolStripMenuItem("Recortes de pantalla");
             var snipOn = new ToolStripMenuItem("");
             snipOn.Click += (s, e) =>
@@ -1249,6 +1267,20 @@ namespace VisorFotos
             Installer.OpenDefaultApps();
         }
 
+        void SetBackdrop(string mode)
+        {
+            Settings.Set("view.alphaBg", mode);
+            Settings.Save();
+            Canvas.Invalidate();
+        }
+
+        // F: fondo claro u oscuro detrás de las imágenes transparentes (lo contrario de lo que se ve ahora)
+        void ToggleBackdrop()
+        {
+            if (Canvas.Image == null) return;
+            SetBackdrop(Canvas.ShowsLightBackdrop ? "dark" : "light");
+        }
+
         void ShowHelp()
         {
             MessageBox.Show(this,
@@ -1260,7 +1292,8 @@ namespace VisorFotos
                 "Primera / última: Inicio / Fin\n" +
                 "Zoom: rueda del ratón, + y −      Ajustar: 0      100 %: 1\n" +
                 "Doble clic: alternar ajustar / 100 %      Pantalla completa: F11\n" +
-                "Girar: Ctrl+L / Ctrl+R\n\n" +
+                "Girar: Ctrl+L / Ctrl+R\n" +
+                "Fondo claro u oscuro en imágenes transparentes (logotipos, SVG): F\n\n" +
                 "Herramientas: V mover · P lápiz · M resaltador · L línea · A flecha\n" +
                 "R rectángulo · E elipse · T texto · B borrador\n" +
                 "Deshacer: Ctrl+Z      Rehacer: Ctrl+Y\n" +
@@ -1311,6 +1344,7 @@ namespace VisorFotos
                 case Keys.E: SelectTool(Tool.Ellipse); return true;
                 case Keys.T: SelectTool(Tool.Text); return true;
                 case Keys.B: SelectTool(Tool.Eraser); return true;
+                case Keys.F: ToggleBackdrop(); return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);
         }

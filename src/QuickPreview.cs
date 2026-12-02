@@ -417,12 +417,14 @@ namespace VisorFotos
                 case Keys.Enter: HandleKey(0x0D); return true;
                 case Keys.Left: HandleKey(0x25); return true;
                 case Keys.Right: HandleKey(0x27); return true;
+                case Keys.F: ToggleBackdrop(); return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
         void ShowFile(string path)
         {
+            Settings.Load(); // el fondo de las transparencias se elige en la ventana normal
             ClearContent();
             current = path;
             token++;
@@ -532,7 +534,8 @@ namespace VisorFotos
             {
                 LoadedImage li = null;
                 string why = null;
-                try { li = ImageIO.Load(p); }
+                bool alpha = false, darkImg = false;
+                try { li = ImageIO.Load(p); Backdrop.Analyze(li.Bitmap, out alpha, out darkImg); }
                 catch (Exception ex)
                 {
                     li = null;
@@ -550,6 +553,7 @@ namespace VisorFotos
                         return;
                     }
                     image = li.Bitmap;
+                    imageAlpha = alpha; imageDark = darkImg;
                     subtitle = image.Width + " × " + image.Height + "  ·  " + ImageIO.FormatSize(li.FileSize);
                     FitTo(image.Size);
                     Invalidate();
@@ -1062,9 +1066,21 @@ namespace VisorFotos
             using (var p = new Pen(Theme.Border)) g.DrawRectangle(p, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
         }
 
+        bool imageAlpha, imageDark; // transparencia de la imagen mostrada (ver Backdrop)
+
+        void ToggleBackdrop()
+        {
+            if (kind != Kind.Image || image == null) return;
+            Settings.Load();
+            Settings.Set("view.alphaBg", Backdrop.WantsLight(imageAlpha, imageDark) ? "dark" : "light");
+            Settings.Save();
+            Invalidate();
+        }
+
         void PaintImage(Graphics g, Rectangle cr)
         {
             var r = ImageRect(cr);
+            if (Backdrop.WantsLight(imageAlpha, imageDark)) Backdrop.Paint(g, r);
             if (resizing || r.Width * r.Height > 9000000)
             {
                 g.InterpolationMode = InterpolationMode.Bilinear;

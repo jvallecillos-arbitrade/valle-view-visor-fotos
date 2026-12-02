@@ -65,6 +65,7 @@ namespace VisorFotos
         {
             CommitText();
             Image = bmp;
+            Backdrop.Analyze(bmp, out hasAlpha, out darkContent);
             Annots = new List<Annot>();
             undo.Clear(); redo.Clear();
             Dirty = false; current = null; hover = null;
@@ -74,6 +75,11 @@ namespace VisorFotos
         }
 
         public void MarkSaved() { Dirty = false; RaiseAnnots(); }
+
+        // transparencia de la imagen actual (para el fondo de cuadros, ver Backdrop)
+        bool hasAlpha, darkContent;
+        public bool HasTransparency { get { return hasAlpha; } }
+        public bool ShowsLightBackdrop { get { return Backdrop.WantsLight(hasAlpha, darkContent); } }
 
         public void Rotate(bool clockwise)
         {
@@ -229,6 +235,8 @@ namespace VisorFotos
 
             float w = Image.Width * Zoom, h = Image.Height * Zoom;
             if (PhotoShadow) PaintShadow(g, w, h);
+            if (ShowsLightBackdrop)
+                Backdrop.Paint(g, RectangleF.Intersect(new RectangleF(offset.X, offset.Y, w, h), new RectangleF(0, 0, Width, Height)));
             if (Zoom < 0.999f)
             {
                 if (cache != null && Math.Abs(cacheZoom - Zoom) < 1e-5f)
