@@ -89,7 +89,8 @@ namespace VisorFotos
         const int WH_KEYBOARD_LL = 13;
         static readonly IntPtr Mine = new IntPtr(0x56564B48); // marca las pulsaciones que inyecta este gancho
 
-        public SnipKey Key, Key2, KeyDelayed;
+        public SnipKey Key, Key2;
+        public SnipKey[] Delayed = new SnipKey[0];   // combinaciones que recortan con cuenta atrás
         public volatile bool Recording;
         public volatile bool Paused;
         public volatile bool SpacePreview;   // Espacio en el Explorador abre la vista previa
@@ -107,7 +108,7 @@ namespace VisorFotos
         Thread thread;
         uint threadId;
         Native.LowLevelKeyboardProc proc;
-        int swallowVk;
+        int swallowVk, fakeShifts;
         bool lctrl, rctrl, lalt, ralt, lshift, rshift, lwin, rwin;
 
         public KeyHook(Control ui) { this.ui = ui; }
@@ -202,7 +203,11 @@ namespace VisorFotos
                     bool down = msg == 0x100 || msg == 0x104;
                     bool up = msg == 0x101 || msg == 0x105;
                     int vk = (int)k.vkCode;
-                    switch (vk)
+                    // con Mayús pulsada, muchos teclados mandan antes de Impr Pant una «Mayús suelta» falsa
+                    // (código extendido E0 2A / E0 36); no es la tecla de verdad y no debe cambiar su estado
+                    bool fakeShift = (vk == 0xA0 || vk == 0xA1 || vk == 0x10) && (k.flags & 1) != 0 && (k.scanCode == 0x2A || k.scanCode == 0x36);
+                    if (fakeShift) fakeShifts++;
+                    else switch (vk)
                     {
                         case 0xA2: lctrl = down; break;
                         case 0xA3: rctrl = down; break;
@@ -212,6 +217,15 @@ namespace VisorFotos
                         case 0xA1: rshift = down; break;
                         case 0x5B: lwin = down; break;
                         case 0x5C: rwin = down; break;
+                    }
+                    // registro de cada Impr Pant (solo esa tecla) para poder ver qué llega con ella
+                    if (vk == 0x2C && down && !Recording)
+                    {
+                        string info = "Impr Pant recibida: Mayús " + (lshift || rshift ? "sí" : "no") + ", Ctrl " + (lctrl || rctrl ? "sí" : "no") +
+                                      ", Alt " + (lalt || ralt ? "sí" : "no") + ", Win " + (lwin || rwin ? "sí" : "no") +
+                                      ", Mayús real según Windows " + ((Native.GetAsyncKeyState(0x10) & 0x8000) != 0 ? "sí" : "no") +
+                                      ", falsas ignoradas " + fakeShifts + ", código 0x" + k.scanCode.ToString("X") + " flags 0x" + k.flags.ToString("X") + ".";
+                        Post(() => Log.Info(info));
                     }
                     if (swallowVk == vk)
                     {
@@ -256,10 +270,13 @@ namespace VisorFotos
                         }
                         if (vk != 0x20 && ((vk >= 0x30 && vk <= 0x5A) || (vk >= 0x60 && vk <= 0x6F) || (vk >= 0xBA && vk <= 0xE2)))
                             lastTyped = Environment.TickCount;
-                        int which = (!Key.IsEmpty && cur.Same(Key)) || (!Key2.IsEmpty && cur.Same(Key2)) ? 0
-                                  : (!KeyDelayed.IsEmpty && cur.Same(KeyDelayed)) ? 1 : -1;
+                        int which = (!Key.IsEmpty && cur.Same(Key)) || (!Key2.IsEmpty && cur.Same(Key2)) ? 0 : -1;
+                        if (which < 0)
+                            foreach (var d in Delayed) if (!d.IsEmpty && cur.Same(d)) { which = 1; break; }
                         if (which >= 0)
                         {
+                            string combo = cur.Display();
+                            Post(() => Log.Info("Recorte con " + combo + (which == 1 ? " (con cuenta atrás)." : ".")));
                             swallowVk = vk;
                             MaskWin(cur);
                             var h = Fired;
@@ -308,13 +325,27 @@ namespace VisorFotos
 
         // ---------- control desde fuera ----------
 
-        // la tecla de recorte con Mayús: recorte dentro de 3 segundos (si la tecla ya lleva Mayús, no hay)
+        // la tecla de recorte con Ctrl: recorte dentro de 3 segundos (vacía si la tecla ya lleva Ctrl).
+        // Es la que se enseña porque funciona también en los teclados cuya tecla de recorte manda Win+Mayús+S.
         public static SnipKey DelayedKey(SnipKey k)
         {
-            if (k.IsEmpty || k.Shift) return new SnipKey();
+            if (k.IsEmpty || k.Ctrl) return new SnipKey();
             var d = k;
-            d.Shift = true;
-            return d.Same(WinShiftS) ? new SnipKey() : d;
+            d.Ctrl = true;
+            return d;
+        }
+
+        // todas las combinaciones con cuenta atrás: Ctrl + tecla, Mayús + tecla y Ctrl + Win+Mayús+S
+        // (lo que llega al pulsar Ctrl con una tecla de recorte que manda Win+Mayús+S)
+        public static SnipKey[] DelayedKeys(SnipKey k)
+        {
+            var list = new List<SnipKey>();
+            var c = DelayedKey(k);
+            if (!c.IsEmpty) list.Add(c);
+            if (!k.IsEmpty && !k.Shift) { var s = k; s.Shift = true; if (!s.Same(WinShiftS)) list.Add(s); }
+            var w = WinShiftS; w.Ctrl = true;
+            if (!list.Exists(x => x.Same(w)) && !w.Same(k)) list.Add(w);
+            return list.ToArray();
         }
 
         // si se guardó Win+Mayús+S (que ya se recoge siempre), la tecla propia vuelve a ser Impr Pant
@@ -646,8 +677,8 @@ namespace VisorFotos
             // muchos teclados con tecla de recorte envían Win+Mayús+S: también se recoge
             hook.Key = snip ? key : new SnipKey();
             hook.Key2 = snip ? WinShiftS : new SnipKey();
-            // la misma tecla con Mayús recorta dentro de 3 segundos
-            hook.KeyDelayed = snip ? DelayedKey(key) : new SnipKey();
+            // la misma tecla con Ctrl (o con Mayús) recorta dentro de 3 segundos
+            hook.Delayed = snip ? DelayedKeys(key) : new SnipKey[0];
             delayItem.Visible = snip;
             repeatItem.Visible = snip;
             hook.SpacePreview = prev;
@@ -1600,6 +1631,8 @@ namespace VisorFotos
 
         [StructLayout(LayoutKind.Sequential)]
         public struct KBDLLHOOKSTRUCT { public uint vkCode, scanCode, flags, time; public IntPtr dwExtraInfo; }
+
+        [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
 
         [StructLayout(LayoutKind.Sequential)]
         public struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public int x, y; }
