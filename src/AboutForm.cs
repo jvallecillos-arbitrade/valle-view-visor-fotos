@@ -18,6 +18,11 @@ namespace VisorFotos
         }
 
         public static readonly Entry[] All = {
+            new Entry { Version = "1.6.0", Date = "2 de diciembre de 2026", Title = "SVG", Items = new[] {
+                "ValleView abre los SVG y SVGZ (logotipos, iconos, ilustraciones), también en la vista previa con Espacio, con su transparencia.",
+                "Se dibujan con el motor que trae Windows, nítidos para hacer zoom e imprimir, sin ejecutar scripts ni cargar nada de internet.",
+                "Se pueden anotar, imprimir y guardar como copia en PNG o JPG."
+            } },
             new Entry { Version = "1.5.0", Date = "2 de diciembre de 2026", Title = "Varias fotos por hoja y adjuntos de Office", Items = new[] {
                 "Vista previa con Espacio de Word, Excel y PowerPoint recibidos por correo o descargados, que Windows y Office bloquean: ValleView los lee él mismo, sin Office, sin macros y sin conectarse a nada.",
                 "Word con su texto, formato, listas, tablas e imágenes; Excel con cada hoja en una pestaña; PowerPoint con el contenido de cada diapositiva.",

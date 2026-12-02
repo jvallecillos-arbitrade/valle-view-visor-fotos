@@ -1116,7 +1116,9 @@ namespace VisorFotos
             {
                 using (var dlg = new SaveFileDialog())
                 {
-                    string ext = ImageIO.IsWritable(CurrentPath) ? Path.GetExtension(CurrentPath) : ".jpg";
+                    // los SVG suelen tener fondo transparente: la copia, en PNG para conservarlo
+                    string ext = ImageIO.IsWritable(CurrentPath) ? Path.GetExtension(CurrentPath)
+                               : Svg.Handles(Path.GetExtension(CurrentPath).ToLowerInvariant()) ? ".png" : ".jpg";
                     dlg.InitialDirectory = Path.GetDirectoryName(CurrentPath);
                     dlg.FileName = Path.GetFileNameWithoutExtension(CurrentPath) + " (editada)" + ext;
                     dlg.Filter = "JPEG (*.jpg)|*.jpg;*.jpeg|PNG (*.png)|*.png|BMP (*.bmp)|*.bmp|TIFF (*.tif)|*.tif;*.tiff";

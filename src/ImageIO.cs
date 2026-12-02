@@ -20,7 +20,7 @@ namespace VisorFotos
     {
         public static readonly string[] Extensions = {
             ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".dib", ".gif", ".tif", ".tiff",
-            ".ico", ".webp", ".heic", ".heif", ".avif", ".jxr", ".wdp", ".psd", ".psb"
+            ".ico", ".webp", ".heic", ".heif", ".avif", ".jxr", ".wdp", ".psd", ".psb", ".svg", ".svgz"
         };
         public static readonly string[] WritableExtensions = { ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".tif", ".tiff", ".gif" };
 
@@ -52,6 +52,11 @@ namespace VisorFotos
             if (Psd.Handles(Path.GetExtension(path).ToLowerInvariant()))
             {
                 li.Bitmap = Psd.Load(data);
+                return li;
+            }
+            if (Svg.Handles(Path.GetExtension(path).ToLowerInvariant()))
+            {
+                li.Bitmap = Svg.Load(data);
                 return li;
             }
             try
