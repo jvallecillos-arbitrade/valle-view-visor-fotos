@@ -7,7 +7,7 @@ using System.Linq;
 
 namespace VisorFotos
 {
-    enum Tool { Pan, Pen, Highlighter, Line, Arrow, Rect, Ellipse, Text, Eraser }
+    enum Tool { Pan, Pen, Highlighter, Line, Arrow, Rect, Ellipse, Text, Eraser, Redact }
 
     // Todas las coordenadas y grosores están en píxeles de la imagen
     abstract class Annot
@@ -18,6 +18,13 @@ namespace VisorFotos
         public abstract RectangleF Bounds { get; }
         public abstract bool Hit(PointF p, float tol);
         public abstract void Transform(Func<PointF, PointF> f);
+
+        // copia independiente (las ediciones de la foto transforman copias, y el historial guarda las originales)
+        public Annot Clone() { var c = (Annot)MemberwiseClone(); c.CloneParts(); return c; }
+        protected virtual void CloneParts() { }
+
+        // al cambiar el tamaño de la foto, los grosores y el texto cambian en la misma proporción
+        public virtual void ScaleBy(float s) { Width *= s; }
 
         protected static float SegDist(PointF p, PointF a, PointF b)
         {
@@ -104,6 +111,8 @@ namespace VisorFotos
         {
             for (int i = 0; i < Points.Count; i++) Points[i] = f(Points[i]);
         }
+
+        protected override void CloneParts() { Points = new List<PointF>(Points); }
     }
 
     class ShapeAnnot : Annot
@@ -229,6 +238,16 @@ namespace VisorFotos
             var c = f(new PointF(b.X + b.Width / 2, b.Y + b.Height / 2));
             var off = new PointF(Pos.X - (b.X + b.Width / 2), Pos.Y - (b.Y + b.Height / 2));
             Pos = new PointF(c.X + off.X, c.Y + off.Y);
+        }
+
+        public override void ScaleBy(float s)
+        {
+            // se escala alrededor del centro del bloque, que ya está en su sitio
+            var b = Bounds;
+            var c = new PointF(b.X + b.Width / 2, b.Y + b.Height / 2);
+            Size *= s;
+            var nb = Bounds;
+            Pos = new PointF(Pos.X + c.X - (nb.X + nb.Width / 2), Pos.Y + c.Y - (nb.Y + nb.Height / 2));
         }
     }
 }

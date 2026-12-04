@@ -18,6 +18,13 @@ namespace VisorFotos
         }
 
         public static readonly Entry[] All = {
+            new Entry { Version = "1.7.0", Date = "3 de diciembre de 2026", Title = "Editar fotos", Items = new[] {
+                "Recortar y enderezar (tecla C): libre o con proporción (1:1, 4:3, 3:2, 16:9…), y un deslizador para enderezar el horizonte sin dejar esquinas vacías.",
+                "Voltear, cambiar el tamaño (con tamaños para correo, web y redes) y mejora automática, en el botón de editar de la barra.",
+                "En la vista estudio, pestaña Editar: luz y color (exposición, contraste, luces, sombras, saturación, temperatura y nitidez), filtros, curvas y niveles con histograma, y tapar zonas pixelando o desenfocando (tecla D).",
+                "Los ajustes se ven antes de aplicarlos y el botón del ojo enseña la foto sin ellos. Todo se puede deshacer, también los giros.",
+                "Después de bloquear el equipo con Win+L, la vista previa con Espacio y el recorte con Impr Pant dejaban de funcionar hasta pulsar otra vez la tecla Windows. Ya no pasa."
+            } },
             new Entry { Version = "1.6.1", Date = "2 de diciembre de 2026", Title = "Logotipos oscuros visibles", Items = new[] {
                 "Las imágenes con fondo transparente y contenido oscuro (logotipos negros, SVG, PNG recortados) se ven sobre un fondo claro de cuadros en vez de perderse en el gris de la app.",
                 "La tecla F cambia entre fondo claro y oscuro, también en la vista previa con Espacio. Se elige en ⋯ › Configuración › Fondo de las imágenes transparentes."

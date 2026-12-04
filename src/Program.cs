@@ -10,8 +10,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("ValleView")]
 [assembly: AssemblyProduct("ValleView")]
 [assembly: AssemblyDescription("Ver, anotar e imprimir fotos")]
-[assembly: AssemblyVersion("1.6.1.0")]
-[assembly: AssemblyFileVersion("1.6.1.0")]
+[assembly: AssemblyVersion("1.7.0.0")]
+[assembly: AssemblyFileVersion("1.7.0.0")]
 
 namespace VisorFotos
 {
@@ -99,6 +99,8 @@ namespace VisorFotos
 
             string testDir = Environment.GetEnvironmentVariable("VISOR_TEST");
             if (!string.IsNullOrEmpty(testDir)) { Tests.Run(testDir, file); return; }
+            string editDir = Environment.GetEnvironmentVariable("VISOR_TEST_EDIT");
+            if (!string.IsNullOrEmpty(editDir)) { Tests.Edit(editDir, file); return; }
 
             if (!Installer.RunningInstalled)
             {
@@ -275,6 +277,131 @@ namespace VisorFotos
         }
 
         static CropForm pfCrop;
+
+        // prueba de las herramientas de edición: recorte con enderezado, voltear, ajustes, curvas, tapar, tamaño y mejora
+        public static void Edit(string dir, string file)
+        {
+            Directory.CreateDirectory(dir);
+            var form = new MainForm();
+            form.StartPosition = FormStartPosition.Manual;
+            form.Bounds = new Rectangle(40, 40, Theme.S(1280), Theme.S(820));
+            if (file != null) form.OpenFile(file);
+            var c = form.Canvas;
+            var log = new System.Text.StringBuilder();
+            Func<string> dims = () => c.Image.Width + "x" + c.Image.Height;
+            var timer = new Timer { Interval = 700 };
+            int step = 0;
+            ResizeForm rf = null;
+            timer.Tick += (s, e) =>
+            {
+                try
+                {
+                    step++;
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    if (step == 1) { log.AppendLine("original: " + dims()); Shot(form, Path.Combine(dir, "e1-basica.png")); AddDemoAnnots(c); c.BeginCrop(); }
+                    else if (step == 2)
+                    {
+                        c.SetCropAspect(4f / 3f); c.SetCropAngle(6f);
+                        var sr = c.TestCropScreen; var r0 = c.TestCropRect;
+                        // estirar la esquina de abajo a la derecha hacia dentro y luego mover el recorte arriba a la izquierda
+                        var br = new Point((int)sr.Right, (int)sr.Bottom);
+                        c.TestMouse(0, br); c.TestMouse(1, new Point(br.X - 160, br.Y - 20)); c.TestMouse(2, new Point(br.X - 160, br.Y - 20));
+                        var r1 = c.TestCropRect;
+                        var inside = new Point((int)(sr.X + 60), (int)(sr.Y + 60));
+                        c.TestMouse(0, inside); c.TestMouse(1, new Point(inside.X - 400, inside.Y - 400)); c.TestMouse(2, new Point(inside.X - 400, inside.Y - 400));
+                        var r2 = c.TestCropRect;
+                        log.AppendLine("recorte 4:3 a 6°: " + r0 + " → esquina: " + r1 + " (proporción " + (r1.Width / r1.Height).ToString("0.000") + ") → movido: " + r2);
+                    }
+                    else if (step == 3) { Shot(form, Path.Combine(dir, "e2-recorte.png")); sw.Restart(); c.ApplyCrop(); log.AppendLine("recortada: " + dims() + " en " + sw.ElapsedMilliseconds + " ms"); }
+                    else if (step == 4)
+                    {
+                        Shot(form, Path.Combine(dir, "e3-recortada.png"));
+                        c.Undo(); log.AppendLine("deshacer: " + dims());
+                        c.Redo(); log.AppendLine("rehacer: " + dims());
+                        c.Flip(true); log.AppendLine("volteada: " + dims() + ", deshacer posible: " + c.CanUndo);
+                    }
+                    else if (step == 5)
+                    {
+                        Shot(form, Path.Combine(dir, "e3b-volteada.png"));
+                        c.Undo();
+                        form.SetView(ViewMode.Studio);
+                        form.TestEditTab(0);
+                    }
+                    else if (step == 6)
+                    {
+                        Shot(form, Path.Combine(dir, "e4-editar.png"));
+                        // con el ratón (simulado dentro del proceso): exposición y saturación, y un punto en la curva
+                        var es = form.TestEditSide;
+                        form.TestEditTab(560); es.Refresh();
+                        es.TestSlide(0, 0.65f); es.TestSlide(4, 0.6f);
+                        form.TestEditTab(5000); es.Refresh();
+                        es.TestCurvePoint(128, 128, 150);
+                        var ta = es.TestAdjust;
+                        log.AppendLine("con el ratón: exposición " + ta.Exposure + ", saturación " + ta.Saturation + ", puntos de la curva " + ta.Curves[0].Count +
+                            " (medio en " + ta.Curves[0][1] + "), pendiente: " + c.HasPendingAdjust);
+                        Shot(form, Path.Combine(dir, "e4b-raton.png"));
+                        c.DiscardAdjust();
+                        var a = new Adjust { Exposure = 25, Contrast = 20, Shadows = 30, Saturation = 15, Temperature = 20, Sharpness = 30, Filter = 1 };
+                        a.Curves[0] = new List<PointF> { new PointF(0, 0), new PointF(70, 55), new PointF(185, 205), new PointF(255, 255) };
+                        a.Black = 8; a.Gamma = 1.1f;
+                        sw.Restart(); c.SetPendingAdjust(a); c.Refresh(); log.AppendLine("vista previa: " + sw.ElapsedMilliseconds + " ms");
+                        form.TestEditTab(0);
+                    }
+                    else if (step == 7) { Shot(form, Path.Combine(dir, "e5-ajustes.png")); form.TestEditTab(560); }
+                    else if (step == 8) { Shot(form, Path.Combine(dir, "e6-filtros.png")); form.TestEditTab(5000); }
+                    else if (step == 9)
+                    {
+                        Shot(form, Path.Combine(dir, "e7-curvas.png"));
+                        sw.Restart(); c.CommitAdjust(); log.AppendLine("ajustes aplicados: " + dims() + " en " + sw.ElapsedMilliseconds + " ms, pendientes: " + c.HasPendingAdjust);
+                        int w = c.Image.Width, h = c.Image.Height;
+                        c.ReplaceImage(ImageOps.Redact(c.Image, new Rectangle(w / 8, h / 6, w / 4, h / 5), false), null, 1f, false);
+                        c.ReplaceImage(ImageOps.Redact(c.Image, new Rectangle(w * 5 / 8, h / 2, w / 4, h / 5), true), null, 1f, false);
+                    }
+                    else if (step == 10)
+                    {
+                        Shot(form, Path.Combine(dir, "e8-tapado.png"));
+                        rf = new ResizeForm(c.Image.Width, c.Image.Height);
+                        rf.StartPosition = FormStartPosition.Manual; rf.Location = new Point(120, 120);
+                        rf.Show(form);
+                    }
+                    else if (step == 11)
+                    {
+                        Shot(rf, Path.Combine(dir, "e9-tamano.png"));
+                        rf.Close();
+                        sw.Restart(); c.ResizeTo(c.Image.Width / 2, c.Image.Height / 2); log.AppendLine("mitad: " + dims() + " en " + sw.ElapsedMilliseconds + " ms, anotaciones: " + c.Annots.Count);
+                        form.SetView(ViewMode.Basic);
+                        int n = 0; while (c.CanUndo && n < 30) { c.Undo(); n++; }
+                        log.AppendLine("deshecho todo (" + n + " pasos): " + dims() + ", anotaciones: " + c.Annots.Count);
+                        sw.Restart(); c.AutoEnhanceNow(); log.AppendLine("mejora automática en " + sw.ElapsedMilliseconds + " ms");
+                    }
+                    else if (step == 12)
+                    {
+                        Shot(form, Path.Combine(dir, "e10-mejora.png"));
+                        c.Undo();
+                        form.SetView(ViewMode.Immersive);
+                        c.BeginCrop();
+                    }
+                    else if (step == 13)
+                    {
+                        Shot(form, Path.Combine(dir, "e11-inmersiva-recorte.png"));
+                        c.CancelCrop();
+                        File.WriteAllText(Path.Combine(dir, "edicion.txt"), log.ToString());
+                        c.Dirty = false;
+                        timer.Stop();
+                        form.Close();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    File.WriteAllText(Path.Combine(dir, "error.txt"), ex + "\n\n" + log);
+                    timer.Stop();
+                    c.Dirty = false; c.DiscardAdjust();
+                    form.Close();
+                }
+            };
+            form.Shown += (s, e) => timer.Start();
+            Application.Run(form);
+        }
 
         public static void Dialogs(string dir)
         {

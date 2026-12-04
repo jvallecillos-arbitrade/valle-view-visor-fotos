@@ -139,6 +139,7 @@ namespace VisorFotos
                     {
                         if (hook != IntPtr.Zero) Native.UnhookWindowsHookEx(hook);
                         hook = Install();
+                        SyncModifiers(true);
                     }
                 }
                 if (hook != IntPtr.Zero) Native.UnhookWindowsHookEx(hook);
@@ -176,6 +177,29 @@ namespace VisorFotos
             Native.PostThreadMessage(threadId, 0x0012 /*WM_QUIT*/, IntPtr.Zero, IntPtr.Zero);
             thread.Join(1000);
             thread = null;
+        }
+
+        static bool Down(int vk) { return (Native.GetAsyncKeyState(vk) & 0x8000) != 0; }
+
+        // El gancho no ve las teclas que se sueltan en la pantalla de bloqueo o en Ctrl+Alt+Supr: tras Win+L,
+        // Win se quedaba «pulsada» y ni el Espacio ni Impr Pant volvían a funcionar hasta pulsar Win otra vez.
+        // Se corrige con el estado que lleva Windows: al renovar el gancho se copia entero; antes de cada tecla
+        // solo se sueltan las que Windows ya da por soltadas (Mayús no siempre: ver las Mayús falsas de Impr Pant).
+        void SyncModifiers(bool all)
+        {
+            bool before = lctrl || rctrl || lalt || ralt || lshift || rshift || lwin || rwin;
+            if (all)
+            {
+                lctrl = Down(0xA2); rctrl = Down(0xA3); lalt = Down(0xA4); ralt = Down(0xA5);
+                lshift = Down(0xA0); rshift = Down(0xA1); lwin = Down(0x5B); rwin = Down(0x5C);
+            }
+            else
+            {
+                lctrl &= Down(0xA2); rctrl &= Down(0xA3); lalt &= Down(0xA4); ralt &= Down(0xA5);
+                lshift &= Down(0xA0); rshift &= Down(0xA1); lwin &= Down(0x5B); rwin &= Down(0x5C);
+            }
+            bool after = lctrl || rctrl || lalt || ralt || lshift || rshift || lwin || rwin;
+            if (before && !after) Post(() => Log.Info("Teclas modificadoras que se habían quedado pulsadas: corregido."));
         }
 
         static bool IsModifier(int vk)
@@ -234,6 +258,7 @@ namespace VisorFotos
                     }
                     if (down && !IsModifier(vk) && !Paused)
                     {
+                        if (vk != 0x2C) SyncModifiers(false);
                         var cur = new SnipKey { Vk = vk, Ctrl = lctrl || rctrl, Alt = lalt || ralt, Shift = lshift || rshift, Win = lwin || rwin };
                         // Esc, Intro y Tab no se pueden elegir: sirven para manejar la ventana
                         if (Recording && vk != 0x1B && vk != 0x0D && vk != 0x09)

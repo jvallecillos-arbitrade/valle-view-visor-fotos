@@ -21,6 +21,10 @@ namespace VisorFotos
         readonly ToolStrip rail = new ToolStrip();
         readonly StatusStrip status = new StatusStrip();
         readonly StudioSide side = new StudioSide();
+        readonly EditSide editSide;
+        readonly SideHost sideHost;
+        readonly CropBar cropBar;
+        readonly ContextMenuStrip editMenu = new ContextMenuStrip();
         readonly Filmstrip film = new Filmstrip();
         readonly ToolStripStatusLabel lblFile = new ToolStripStatusLabel();
         readonly ToolStripStatusLabel lblDims = new ToolStripStatusLabel();
@@ -63,6 +67,7 @@ namespace VisorFotos
             Color.White, Color.Black
         };
         static readonly float[] Widths = { 1, 2, 3, 4, 6, 8, 12, 16 };
+        const string GEdit = "";
 
         // Glifos de Segoe Fluent Icons / MDL2
         const string GOpen = "", GSave = "", GPrint = "", GPrev = "", GNext = "";
@@ -88,6 +93,12 @@ namespace VisorFotos
             Canvas.StrokeWidth = Settings.GetFloat("width", 4f);
             Canvas.ViewChanged += (s, e) => UpdateStatus();
             Canvas.AnnotsChanged += (s, e) => { UpdateTitle(); UpdateUndo(); };
+            editSide = new EditSide(Canvas);
+            sideHost = new SideHost(side, editSide);
+            cropBar = new CropBar(Canvas);
+            Canvas.Controls.Add(cropBar);
+            Canvas.EditChanged += (s, e) => OnEditChanged();
+            Canvas.Resize += (s, e) => PlaceCropBar();
 
             BuildToolbar();
             BuildRail();
@@ -98,7 +109,7 @@ namespace VisorFotos
             // El orden importa: lo último que se añade se acopla primero (más al borde)
             Controls.Add(Canvas);
             Controls.Add(rail);
-            Controls.Add(side);
+            Controls.Add(sideHost);
             Controls.Add(film);
             Controls.Add(status);
             Controls.Add(bar);
@@ -177,7 +188,7 @@ namespace VisorFotos
             foreach (var it in basicOnly) it.Visible = view == ViewMode.Basic;
             foreach (var it in studioOnly) it.Visible = view == ViewMode.Studio;
             rail.Visible = studio;
-            side.Visible = studio;
+            sideHost.Visible = studio;
             film.Visible = studio;
             status.Visible = basic;
             foreach (var kv in viewButtons) kv.Value.Checked = kv.Key == view;
@@ -299,6 +310,18 @@ namespace VisorFotos
                         break;
                     case Tool.Rect: g.DrawRectangle(pen, m, m + px * 0.08f, e - m, e - m - px * 0.16f); break;
                     case Tool.Ellipse: g.DrawEllipse(pen, m, m + px * 0.06f, e - m, e - m - px * 0.12f); break;
+                    case Tool.Redact:
+                        // cuadrícula de píxeles a medio rellenar
+                        {
+                            float cs = (e - m) / 3f;
+                            g.SmoothingMode = SmoothingMode.None;
+                            using (var b = new SolidBrush(c))
+                            using (var b2 = new SolidBrush(Color.FromArgb(110, c)))
+                                for (int i = 0; i < 3; i++)
+                                    for (int j = 0; j < 3; j++)
+                                        g.FillRectangle((i + j) % 2 == 0 ? b : b2, m + i * cs + 0.5f, m + j * cs + 0.5f, cs - 1f, cs - 1f);
+                        }
+                        break;
                 }
             }
             return bmp;
@@ -345,6 +368,7 @@ namespace VisorFotos
                 case Tool.Rect: return "Rectángulo (R) — Mayús para cuadrado";
                 case Tool.Ellipse: return "Elipse (E) — Mayús para círculo";
                 case Tool.Text: return "Texto (T) — Intro para terminar";
+                case Tool.Redact: return "Tapar una zona: pixelar o desenfocar (D)";
                 default: return "Borrador: clic sobre una anotación (B)";
             }
         }
@@ -411,6 +435,16 @@ namespace VisorFotos
             bar.Items.Add(Sep(true));
             AddBasic(Btn(RotLeftIcon(Theme.Text), "Girar a la izquierda (Ctrl+L)", (s, e) => Canvas.Rotate(false)));
             AddBasic(Btn(GRotate, "Girar a la derecha (Ctrl+R)", (s, e) => Canvas.Rotate(true)));
+            AddBasic(Btn(EditPaint.GCrop, "Recortar y enderezar (C)", (s, e) => StartCrop()));
+            var editDrop = new ToolStripDropDownButton();
+            editDrop.Image = G(GEdit);
+            editDrop.DisplayStyle = ToolStripItemDisplayStyle.Image;
+            editDrop.ToolTipText = "Editar: voltear, tamaño, mejora automática, tapar zonas…";
+            editDrop.AccessibleName = "Editar";
+            editDrop.Margin = new Padding(Theme.S(1), Theme.S(2), Theme.S(1), Theme.S(2));
+            StyleDropDown(editDrop);
+            FillEditMenu(editDrop.DropDownItems);
+            AddBasic(editDrop);
 
             bar.Items.Add(Sep(true));
             foreach (var t in AllTools) AddBasic(ToolButton(t));
@@ -745,13 +779,30 @@ namespace VisorFotos
             rail.Items.Add(s1);
             rail.Items.Add(Btn(RotLeftIcon(Theme.Text), "Girar a la izquierda (Ctrl+L)", (s, e) => Canvas.Rotate(false)));
             rail.Items.Add(Btn(GRotate, "Girar a la derecha (Ctrl+R)", (s, e) => Canvas.Rotate(true)));
+            rail.Items.Add(Btn(EditPaint.GCrop, "Recortar y enderezar (C)", (s, e) => StartCrop()));
+            rail.Items.Add(ToolButton(Tool.Redact));
             rail.Visible = false;
             SelectTool(Canvas.Tool);
         }
 
         void BuildStudio()
         {
-            side.Dock = DockStyle.Right;
+            sideHost.Dock = DockStyle.Right;
+            sideHost.Visible = false;
+            sideHost.TabChanged += (s, e) =>
+            {
+                if (!sideHost.Editing && Canvas.Tool == Tool.Redact) SelectTool(Tool.Pan);
+                Canvas.Focus();
+            };
+            editSide.StartCrop = StartCrop;
+            editSide.ShowResize = ShowResize;
+            editSide.AutoEnhance = AutoEnhance;
+            editSide.Redact = blur => { Canvas.RedactBlur = blur; SelectTool(Tool.Redact); };
+            editSide.RedactActive = () => Canvas.Tool == Tool.Redact;
+            FillEditMenu(editMenu.Items);
+            editMenu.BackColor = Theme.Panel2; editMenu.ForeColor = Theme.Text; editMenu.Font = Theme.UI;
+            editMenu.ImageScalingSize = new Size(Theme.S(18), Theme.S(18));
+            editMenu.Renderer = new DarkRenderer();
             side.Colors = StudioColors;
             side.GetColor = () => Canvas.DrawColor;
             side.SetColor = SetColor;
@@ -764,7 +815,6 @@ namespace VisorFotos
             side.ClearAll = () => Canvas.ClearAnnots();
             side.CanUndo = () => Canvas.CanUndo;
             side.CanRedo = () => Canvas.CanRedo;
-            side.Visible = false;
 
             film.Dock = DockStyle.Bottom;
             film.Pick = i => NavigateTo(i);
@@ -805,6 +855,13 @@ namespace VisorFotos
             dock.Sep();
             dock.Add(new OverlayItem { Icon = RotLeftIcon(white), Tip = "Girar a la izquierda (Ctrl+L)", Click = () => Canvas.Rotate(false) });
             dock.Add(new OverlayItem { Glyph = GRotate, Tip = "Girar a la derecha (Ctrl+R)", Click = () => Canvas.Rotate(true) });
+            dock.Add(new OverlayItem { Glyph = EditPaint.GCrop, Tip = "Recortar y enderezar (C)", Click = StartCrop, IsEnabled = () => Canvas.Image != null });
+            OverlayItem editItem = null;
+            editItem = dock.Add(new OverlayItem
+            {
+                Glyph = GEdit, Tip = "Editar: voltear, tamaño, mejora automática…", IsEnabled = () => Canvas.Image != null,
+                Click = () => editMenu.Show(Canvas, new Point(editItem.Bounds.Left, editItem.Bounds.Top - Theme.S(6)), ToolStripDropDownDirection.AboveRight)
+            });
             dock.Sep();
             dock.Add(new OverlayItem { Glyph = GPen, Text = "Anotar", Tip = "Mostrar u ocultar las herramientas de anotación", Click = ToggleAnnotate, IsChecked = () => annotateOpen });
             dock.Sep();
@@ -870,8 +927,95 @@ namespace VisorFotos
         {
             Canvas.Tool = t;
             foreach (var kv in toolButtons) foreach (var b in kv.Value) b.Checked = kv.Key == t;
-            if (Immersive) annotateOpen = t != Tool.Pan;
+            if (Immersive) annotateOpen = t != Tool.Pan && t != Tool.Redact;
             Canvas.Invalidate();
+            editSide.Invalidate();
+        }
+
+        // ---------------- edición ----------------
+        void FillEditMenu(ToolStripItemCollection items)
+        {
+            Action<string, string, string, Action> add = (glyph, text, keys, a) =>
+            {
+                var it = new ToolStripMenuItem(text, glyph != null ? Theme.Glyph(glyph, Theme.S(18), Theme.Text) : null);
+                it.ShortcutKeyDisplayString = keys;
+                it.Padding = new Padding(0, Theme.S(3), 0, Theme.S(3));
+                it.Click += (s, e) => a();
+                items.Add(it);
+            };
+            add(EditPaint.GCrop, "Recortar y enderezar", "C", StartCrop);
+            add(EditPaint.GFlipH, "Voltear horizontal (espejo)", "", () => Canvas.Flip(true));
+            add(EditPaint.GFlipV, "Voltear vertical", "", () => Canvas.Flip(false));
+            add(EditPaint.GResize, "Cambiar tamaño…", "", ShowResize);
+            add(EditPaint.GAuto, "Mejora automática", "", AutoEnhance);
+            items.Add(new ToolStripSeparator());
+            add(null, "Tapar una zona (pixelar)", "D", () => { Canvas.RedactBlur = false; SelectTool(Tool.Redact); });
+            add(null, "Tapar una zona (desenfocar)", "", () => { Canvas.RedactBlur = true; SelectTool(Tool.Redact); });
+            items.Add(new ToolStripSeparator());
+            add(null, "Luz, color, filtros y curvas…", "", OpenStudioEdit);
+        }
+
+        void StartCrop()
+        {
+            if (Canvas.Image == null) return;
+            if (Canvas.CropActive) { Canvas.ApplyCrop(); return; }
+            SelectTool(Tool.Pan);
+            Canvas.BeginCrop();
+        }
+
+        void ShowResize()
+        {
+            if (Canvas.Image == null) return;
+            if (Canvas.CropActive) Canvas.ApplyCrop();
+            Canvas.CommitAdjust();
+            using (var f = new ResizeForm(Canvas.Image.Width, Canvas.Image.Height))
+                if (f.ShowDialog(this) == DialogResult.OK) Canvas.ResizeTo(f.NewWidth, f.NewHeight);
+        }
+
+        // en la pestaña Editar, la mejora se queda en los deslizadores para retocarla; en el resto se aplica
+        void AutoEnhance()
+        {
+            if (Canvas.Image == null) return;
+            if (sideHost.Visible && sideHost.Editing)
+            {
+                var a = Canvas.PendingAdjust;
+                var auto = Canvas.AutoEnhanceSettings();
+                a.BalanceLo = auto.BalanceLo; a.BalanceHi = auto.BalanceHi; a.Gamma = auto.Gamma;
+                if (a.Contrast == 0) a.Contrast = auto.Contrast;
+                if (a.Saturation == 0) a.Saturation = auto.Saturation;
+                Canvas.SetPendingAdjust(a);
+            }
+            else Canvas.AutoEnhanceNow();
+        }
+
+        void OpenStudioEdit()
+        {
+            SetView(ViewMode.Studio);
+            sideHost.ShowTab(1);
+        }
+
+        public void TestEditTab(int scroll) { sideHost.ShowTab(1); editSide.TestScroll(scroll); }
+        public EditSide TestEditSide { get { return editSide; } }
+
+        void OnEditChanged()
+        {
+            bool crop = Canvas.CropActive;
+            if (crop != cropBar.Visible)
+            {
+                if (crop) cropBar.Reset();
+                cropBar.Visible = crop;
+                Canvas.BottomReserve = crop ? cropBar.Height + Theme.S(28) : 0;
+                PlaceCropBar();
+            }
+            UpdateTitle(); UpdateUndo(); UpdateStatus();
+            editSide.Invalidate();
+        }
+
+        void PlaceCropBar()
+        {
+            cropBar.Width = Math.Max(Theme.S(420), Math.Min(Theme.S(680), Canvas.Width - Theme.S(24)));
+            cropBar.Location = new Point((Canvas.Width - cropBar.Width) / 2, Canvas.Height - cropBar.Height - Theme.S(16));
+            cropBar.Invalidate();
         }
 
         void MoreColors()
@@ -920,7 +1064,7 @@ namespace VisorFotos
         void UpdateTitle()
         {
             string name = CurrentPath != null ? Path.GetFileName(CurrentPath) : null;
-            Text = (Canvas.Dirty ? "● " : "") + (name != null ? name + " — " : "") + Installer.AppName;
+            Text = (Canvas.Modified ? "● " : "") + (name != null ? name + " — " : "") + Installer.AppName;
         }
 
         void UpdateStatus()
@@ -1106,7 +1250,7 @@ namespace VisorFotos
         bool ConfirmDiscard()
         {
             Canvas.CommitText();
-            if (!Canvas.Dirty || Canvas.Image == null) return true;
+            if (!Canvas.Modified || Canvas.Image == null) return true;
             int r = Choice.Ask(this, Installer.AppName, "Hay cambios sin guardar en «" + Path.GetFileName(CurrentPath) + "».",
                 new[] { "Guardar…", "Descartar cambios", "Cancelar" }, 0);
             if (r == 2) return false;
@@ -1117,12 +1261,12 @@ namespace VisorFotos
         bool SaveCurrent(bool saveAs)
         {
             if (Canvas.Image == null) return false;
-            Canvas.CommitText();
+            Canvas.FinishEdits();
             string target = CurrentPath;
             if (!saveAs && ImageIO.IsWritable(CurrentPath))
             {
                 int r = Choice.Ask(this, "Guardar",
-                    "Los cambios (anotaciones y giros) se guardarán dentro de la foto.\n\n" +
+                    "Los cambios (ediciones y anotaciones) se guardarán dentro de la foto.\n\n" +
                     "«Guardar copia» deja intacto el original. «Sobrescribir» reemplaza «" + Path.GetFileName(CurrentPath) + "» y no se puede deshacer.",
                     new[] { "Guardar copia…", "Sobrescribir", "Cancelar" }, 0);
                 if (r == 2) return false;
@@ -1182,7 +1326,7 @@ namespace VisorFotos
         void CopyImage()
         {
             if (Canvas.Image == null) return;
-            Canvas.CommitText();
+            Canvas.FinishEdits();
             using (var flat = Annot.Flatten(Canvas.Image, Canvas.Annots))
             using (var rgb = new Bitmap(flat.Width, flat.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
             {
@@ -1235,7 +1379,7 @@ namespace VisorFotos
         public void ShowPrint()
         {
             if (Canvas.Image == null) { MessageBox.Show(this, "Abre primero una foto.", "Imprimir"); return; }
-            Canvas.CommitText();
+            Canvas.FinishEdits();
             using (var pf = new PrintForm(Canvas.Image, Canvas.Annots, CurrentPath != null ? Path.GetFileName(CurrentPath) : "Foto"))
                 pf.ShowDialog(this);
         }
@@ -1292,7 +1436,8 @@ namespace VisorFotos
                 "Primera / última: Inicio / Fin\n" +
                 "Zoom: rueda del ratón, + y −      Ajustar: 0      100 %: 1\n" +
                 "Doble clic: alternar ajustar / 100 %      Pantalla completa: F11\n" +
-                "Girar: Ctrl+L / Ctrl+R\n" +
+                "Girar: Ctrl+L / Ctrl+R      Recortar y enderezar: C (Intro aplica, Esc cancela)\n" +
+                "Tapar una zona (pixelar o desenfocar): D      Ajustes de luz, color, filtros y curvas: vista estudio › Editar\n" +
                 "Fondo claro u oscuro en imágenes transparentes (logotipos, SVG): F\n\n" +
                 "Herramientas: V mover · P lápiz · M resaltador · L línea · A flecha\n" +
                 "R rectángulo · E elipse · T texto · B borrador\n" +
@@ -1307,9 +1452,21 @@ namespace VisorFotos
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            if (Canvas.IsEditingText || ActiveControl is TextBox) return base.ProcessCmdKey(ref msg, keyData);
+            if (Canvas.IsEditingText || ActiveControl is TextBox || ActiveControl is NumericUpDown) return base.ProcessCmdKey(ref msg, keyData);
+            if (Canvas.CropActive)
+                switch (keyData)
+                {
+                    case Keys.Enter: Canvas.ApplyCrop(); return true;
+                    case Keys.Escape: Canvas.CancelCrop(); return true;
+                    case Keys.C: Canvas.ApplyCrop(); return true;
+                    case Keys.Left: case Keys.Right: case Keys.PageUp: case Keys.PageDown:
+                    case Keys.Home: case Keys.End: case Keys.Delete:
+                        return true; // no se cambia de foto a mitad de un recorte
+                }
             switch (keyData)
             {
+                case Keys.C: StartCrop(); return true;
+                case Keys.D: SelectTool(Tool.Redact); return true;
                 case Keys.Control | Keys.O: OpenDialog(); return true;
                 case Keys.Control | Keys.S: SaveCurrent(false); return true;
                 case Keys.Control | Keys.Shift | Keys.S: SaveCurrent(true); return true;

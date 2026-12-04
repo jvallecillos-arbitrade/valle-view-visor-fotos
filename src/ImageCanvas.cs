@@ -11,8 +11,13 @@ namespace VisorFotos
     {
         public Bitmap Image { get; private set; }
         public List<Annot> Annots = new List<Annot>();
-        readonly Stack<List<Annot>> undo = new Stack<List<Annot>>();
-        readonly Stack<List<Annot>> redo = new Stack<List<Annot>>();
+        // historial: cada paso guarda la foto y las anotaciones de ese momento (la foto solo cambia al editarla)
+        class Snap { public Bitmap Img; public List<Annot> Annots; public int Ver; }
+        int ver, savedVer, verCounter; // versión actual y la que está guardada: deshacerlo todo deja la foto sin cambios
+        readonly List<Snap> undo = new List<Snap>();
+        readonly List<Snap> redo = new List<Snap>();
+        // fotos creadas por las ediciones: se liberan cuando ya no están en el historial (la original es de MainForm)
+        readonly HashSet<Bitmap> owned = new HashSet<Bitmap>();
 
         public float Zoom = 1f;
         PointF offset;
@@ -57,24 +62,108 @@ namespace VisorFotos
         }
 
         public bool IsEditingText { get { return editor != null; } }
-        public bool CanUndo { get { return undo.Count > 0; } }
+        public bool CanUndo { get { return undo.Count > 0 || HasPendingAdjust; } }
         public bool CanRedo { get { return redo.Count > 0; } }
 
         // ---------- imagen ----------
         public void SetImage(Bitmap bmp)
         {
             CommitText();
+            EndEditModes();
             Image = bmp;
             Backdrop.Analyze(bmp, out hasAlpha, out darkContent);
             Annots = new List<Annot>();
             undo.Clear(); redo.Clear();
+            foreach (var b in owned) if (b != bmp) b.Dispose();
+            owned.Clear();
+            ver = savedVer = ++verCounter;
             Dirty = false; current = null; hover = null;
             DropCache();
             Fit();
             RaiseAnnots();
         }
 
-        public void MarkSaved() { Dirty = false; RaiseAnnots(); }
+        // cambia la foto por una editada (se puede deshacer); las anotaciones se copian y se llevan con «map»
+        public void ReplaceImage(Bitmap nb, Func<PointF, PointF> map, float scale, bool refit = true)
+        {
+            bool sameSize = Image != null && Image.Width == nb.Width && Image.Height == nb.Height;
+            CommitText();
+            PushUndo();
+            owned.Add(nb);
+            var list = new List<Annot>();
+            foreach (var a in Annots)
+            {
+                var c = a.Clone();
+                if (map != null) c.Transform(map);
+                if (scale != 1f) c.ScaleBy(scale);
+                list.Add(c);
+            }
+            Annots = list;
+            SwapImage(nb);
+            KeepTextsInside();
+            Dirty = ver != savedVer;
+            if (refit || !sameSize) Fit(); else Invalidate();
+            RaiseAnnots();
+            RaiseEdit();
+        }
+
+        void SwapImage(Bitmap nb)
+        {
+            Image = nb;
+            Backdrop.Analyze(nb, out hasAlpha, out darkContent);
+            DropCache();
+            DropPreview();
+        }
+
+        // el texto sigue horizontal al girar: se mantiene dentro de la foto
+        void KeepTextsInside()
+        {
+            foreach (var a in Annots)
+            {
+                var t = a as TextAnnot;
+                if (t == null) continue;
+                var b = t.Bounds;
+                float dx = 0, dy = 0;
+                if (b.Right > Image.Width) dx = Image.Width - b.Right;
+                if (b.Left + dx < 0) dx = -b.Left;
+                if (b.Bottom > Image.Height) dy = Image.Height - b.Bottom;
+                if (b.Top + dy < 0) dy = -b.Top;
+                t.Pos = new PointF(t.Pos.X + dx, t.Pos.Y + dy);
+            }
+        }
+
+        bool InHistory(Bitmap b)
+        {
+            foreach (var s in undo) if (s.Img == b) return true;
+            foreach (var s in redo) if (s.Img == b) return true;
+            return false;
+        }
+
+        void Release(Bitmap b)
+        {
+            if (b == null || b == Image || !owned.Contains(b) || InHistory(b)) return;
+            owned.Remove(b);
+            b.Dispose();
+        }
+
+        // no se guardan más de unas cuantas versiones de la foto, para no llenar la memoria
+        void TrimHistory()
+        {
+            while (undo.Count > 0)
+            {
+                var seen = new HashSet<Bitmap>();
+                long bytes = 0;
+                foreach (var s in undo) if (s.Img != null && s.Img != Image && seen.Add(s.Img)) bytes += (long)s.Img.Width * s.Img.Height * 4;
+                foreach (var s in redo) if (s.Img != null && s.Img != Image && seen.Add(s.Img)) bytes += (long)s.Img.Width * s.Img.Height * 4;
+                if (seen.Count <= 12 && bytes <= 900L * 1024 * 1024) break;
+                // se quitan los pasos más antiguos hasta soltar una versión de la foto
+                var first = undo[0].Img;
+                while (undo.Count > 0 && undo[0].Img == first) undo.RemoveAt(0);
+                Release(first);
+            }
+        }
+
+        public void MarkSaved() { savedVer = ver; Dirty = false; RaiseAnnots(); }
 
         // transparencia de la imagen actual (para el fondo de cuadros, ver Backdrop)
         bool hasAlpha, darkContent;
@@ -84,33 +173,15 @@ namespace VisorFotos
         public void Rotate(bool clockwise)
         {
             if (Image == null) return;
-            CommitText();
+            if (CropActive) CancelCrop();
+            CommitAdjust();
             int W = Image.Width, H = Image.Height;
-            Image.RotateFlip(clockwise ? RotateFlipType.Rotate90FlipNone : RotateFlipType.Rotate270FlipNone);
             Func<PointF, PointF> f;
             if (clockwise) f = p => new PointF(H - p.Y, p.X);
             else f = p => new PointF(p.Y, W - p.X);
-            var all = new HashSet<Annot>(Annots);
-            foreach (var l in undo) foreach (var a in l) all.Add(a);
-            foreach (var l in redo) foreach (var a in l) all.Add(a);
-            foreach (var a in all)
-            {
-                a.Transform(f);
-                var t = a as TextAnnot;
-                if (t == null) continue;
-                // el texto sigue horizontal: lo mantenemos dentro de la foto
-                var b = t.Bounds;
-                float dx = 0, dy = 0;
-                if (b.Right > Image.Width) dx = Image.Width - b.Right;
-                if (b.Left + dx < 0) dx = -b.Left;
-                if (b.Bottom > Image.Height) dy = Image.Height - b.Bottom;
-                if (b.Top + dy < 0) dy = -b.Top;
-                t.Pos = new PointF(t.Pos.X + dx, t.Pos.Y + dy);
-            }
-            Dirty = true;
-            DropCache();
-            Fit();
-            RaiseAnnots();
+            Bitmap nb;
+            if (!TryEdit(() => ImageOps.Rotate90(Image, clockwise), out nb)) return;
+            ReplaceImage(nb, f, 1f);
         }
 
         void DropCache()
@@ -123,10 +194,14 @@ namespace VisorFotos
         float FitZoom()
         {
             if (Image == null || Width < 10 || Height < 10) return 1f;
-            float aw = Math.Max(10, Width - 2 * FitMargin), ah = Math.Max(10, Height - 2 * FitMargin);
+            int m = Math.Max(FitMargin, CropActive ? Theme.S(28) : 0);
+            float aw = Math.Max(10, Width - 2 * m), ah = Math.Max(10, Height - 2 * m - BottomReserve);
             float z = Math.Min(aw / Image.Width, ah / Image.Height);
             return Math.Min(1f, z);
         }
+
+        // alto reservado abajo para la barra de recorte (la foto se centra en el resto)
+        public int BottomReserve;
 
         public void Fit()
         {
@@ -134,7 +209,7 @@ namespace VisorFotos
             FitMode = true;
             if (Image == null) { Invalidate(); return; }
             Zoom = FitZoom();
-            offset = new PointF((Width - Image.Width * Zoom) / 2f, (Height - Image.Height * Zoom) / 2f);
+            offset = new PointF((Width - Image.Width * Zoom) / 2f, (Height - BottomReserve - Image.Height * Zoom) / 2f);
             RaiseView(); Invalidate();
         }
 
@@ -233,11 +308,19 @@ namespace VisorFotos
                 return;
             }
 
+            if (CropActive) { PaintCrop(g); return; }
             float w = Image.Width * Zoom, h = Image.Height * Zoom;
             if (PhotoShadow) PaintShadow(g, w, h);
             if (ShowsLightBackdrop)
                 Backdrop.Paint(g, RectangleF.Intersect(new RectangleF(offset.X, offset.Y, w, h), new RectangleF(0, 0, Width, Height)));
-            if (Zoom < 0.999f)
+            var pv = PreviewBitmap();
+            if (pv != null)
+            {
+                g.InterpolationMode = Zoom * Image.Width / pv.Width >= 2f ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBilinear;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.DrawImage(pv, new RectangleF(offset.X, offset.Y, w, h));
+            }
+            else if (Zoom < 0.999f)
             {
                 if (cache != null && Math.Abs(cacheZoom - Zoom) < 1e-5f)
                 {
@@ -272,6 +355,7 @@ namespace VisorFotos
             if (Annots.Count > 0 || current != null)
             {
                 var st = g.Save();
+                g.SetClip(new RectangleF(offset.X, offset.Y, w, h)); // lo que se sale de la foto no se guarda: tampoco se ve
                 g.TranslateTransform(offset.X, offset.Y);
                 g.ScaleTransform(Zoom, Zoom);
                 Annot.DrawAll(g, Annots);
@@ -286,6 +370,7 @@ namespace VisorFotos
                 using (var p = new Pen(Theme.Accent, 1.5f) { DashStyle = DashStyle.Dash })
                     g.DrawRectangle(p, r.X, r.Y, r.Width, r.Height);
             }
+            PaintRedactDrag(g);
         }
 
         // ---------- ratón ----------
@@ -296,6 +381,7 @@ namespace VisorFotos
             if (editor != null) { CommitText(); if (tool == Tool.Text) return; }
             Focus();
             if (Image == null) return;
+            if (CropActive) { CropMouseDown(e); return; }
             var ip = ToImage(e.Location);
             if (e.Button == MouseButtons.Middle || (e.Button == MouseButtons.Left && tool == Tool.Pan))
             {
@@ -329,6 +415,9 @@ namespace VisorFotos
                 case Tool.Eraser:
                     erasing = true; EraseAt(ip);
                     break;
+                case Tool.Redact:
+                    RedactDown(ip);
+                    break;
             }
             Invalidate();
         }
@@ -338,6 +427,8 @@ namespace VisorFotos
             base.OnMouseMove(e);
             if (OverlayMouseMove(e)) return;
             if (Image == null) return;
+            if (CropActive && !panning) { CropMouseMove(e); return; }
+            if (redacting) { RedactMove(ToImage(e.Location)); return; }
             if (panning)
             {
                 offset = new PointF(offsetStart.X + e.X - panStart.X, offsetStart.Y + e.Y - panStart.Y);
@@ -387,6 +478,8 @@ namespace VisorFotos
         {
             base.OnMouseUp(e);
             if (OverlayMouseUp(e)) return;
+            if (CropActive && !panning) { CropMouseUp(e); return; }
+            if (redacting) { RedactUp(); return; }
             if (panning) { panning = false; Tool = tool; return; }
             erasing = false;
             if (current != null)
@@ -408,6 +501,7 @@ namespace VisorFotos
         {
             base.OnMouseDoubleClick(e);
             if (OverlayHit(e.Location) != null) return;
+            if (CropActive) return;
             if (Image == null || tool != Tool.Pan || e.Button != MouseButtons.Left) return;
             if (FitMode && FitZoom() < 1f) ZoomAt(1f, e.Location);
             else Fit();
@@ -494,28 +588,51 @@ namespace VisorFotos
         // ---------- deshacer ----------
         void PushUndo()
         {
-            undo.Push(new List<Annot>(Annots));
+            undo.Add(new Snap { Img = Image, Annots = new List<Annot>(Annots), Ver = ver });
+            ver = ++verCounter;
+            var gone = new List<Snap>(redo);
             redo.Clear();
+            foreach (var s in gone) Release(s.Img);
+            TrimHistory();
         }
 
-        void Changed() { Dirty = true; RaiseAnnots(); }
+        void Changed() { Dirty = ver != savedVer; RaiseAnnots(); }
 
         public void Undo()
         {
             CommitText();
+            if (CropActive) { CancelCrop(); return; }
+            if (HasPendingAdjust) { DiscardAdjust(); return; }
             if (undo.Count == 0) return;
-            redo.Push(new List<Annot>(Annots));
-            Annots = undo.Pop();
-            Changed(); Invalidate();
+            redo.Add(new Snap { Img = Image, Annots = Annots, Ver = ver });
+            var s = undo[undo.Count - 1];
+            undo.RemoveAt(undo.Count - 1);
+            Restore(s);
         }
 
         public void Redo()
         {
             CommitText();
+            if (CropActive) CancelCrop();
             if (redo.Count == 0) return;
-            undo.Push(new List<Annot>(Annots));
-            Annots = redo.Pop();
-            Changed(); Invalidate();
+            DiscardAdjust();
+            undo.Add(new Snap { Img = Image, Annots = Annots, Ver = ver });
+            var s = redo[redo.Count - 1];
+            redo.RemoveAt(redo.Count - 1);
+            Restore(s);
+        }
+
+        void Restore(Snap s)
+        {
+            Annots = s.Annots;
+            ver = s.Ver;
+            if (s.Img != Image)
+            {
+                bool sameSize = s.Img.Width == Image.Width && s.Img.Height == Image.Height;
+                SwapImage(s.Img);
+                if (!sameSize) Fit();
+            }
+            Changed(); Invalidate(); RaiseEdit();
         }
 
         public void ClearAnnots()

@@ -84,6 +84,7 @@ namespace VisorFotos
                 case Tool.Text: Cursor = Cursors.IBeam; break;
                 default: Cursor = Cursors.Cross; break;
             }
+            if (CropActive) Cursor = Cursors.Default;
         }
 
         public void ShowOverlaysNow()
@@ -95,6 +96,7 @@ namespace VisorFotos
         bool BarVisible(OverlayBar b)
         {
             if (b.When != null && !b.When()) return false;
+            if (CropActive) return false; // al recortar solo se ve la barra de recorte
             if (ForceShowOverlays) return true;
             if (b.AutoHide && AutoHideOverlays && overlaysHidden) return false;
             if (b.HoverOnly && !mouseInside) return false;
