@@ -18,6 +18,12 @@ namespace VisorFotos
         }
 
         public static readonly Entry[] All = {
+            new Entry { Version = "1.7.1", Date = "4 de diciembre de 2026", Title = "Las opciones ya no se pierden", Items = new[] {
+                "Algunas opciones, como quitar la lupa de los recortes o desactivar la vista previa con Espacio, volvían a su valor anterior al hacer otro recorte o al reiniciar. Ahora se guardan bien.",
+                "La configuración ya no se puede borrar si la ventana normal y la de recortes la guardan a la vez.",
+                "Si al encender el equipo la carpeta de datos aún no estaba disponible (AppData en la red), los recortes arrancaban sin tu configuración y sin apuntar nada en el registro. Ahora se busca de otras formas.",
+                "El color y el grosor de las anotaciones y las opciones de impresión se guardan al momento, no solo al cerrar la ventana."
+            } },
             new Entry { Version = "1.7.0", Date = "3 de diciembre de 2026", Title = "Editar fotos", Items = new[] {
                 "Recortar y enderezar (tecla C): libre o con proporción (1:1, 4:3, 3:2, 16:9…), y un deslizador para enderezar el horizonte sin dejar esquinas vacías.",
                 "Voltear, cambiar el tamaño (con tamaños para correo, web y redes) y mejora automática, en el botón de editar de la barra.",

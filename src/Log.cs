@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -18,7 +19,49 @@ namespace VisorFotos
 
         public static string FilePath
         {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ValleView", "registro.txt"); }
+            get { return Path.Combine(DataRoot, "ValleView", "registro.txt"); }
+        }
+
+        // %APPDATA% (Roaming). GetFolderPath devuelve "" si la carpeta no existe o no se alcanza en ese momento
+        // (AppData redirigida a la red al iniciar sesión, por ejemplo), y entonces la configuración y el registro
+        // se buscaban con una ruta relativa, en la carpeta de instalación: el proceso de recortes arrancado con
+        // Windows usaba los valores por defecto y no apuntaba nada. Se prueba también la variable de entorno y
+        // la ruta habitual del perfil, y nunca se devuelve una ruta relativa.
+        public static string DataRoot
+        {
+            get
+            {
+                string first = null;
+                foreach (var c in DataRootCandidates())
+                {
+                    if (string.IsNullOrEmpty(c) || !Path.IsPathRooted(c)) continue;
+                    if (first == null) first = c;
+                    try { if (Directory.Exists(c)) return c; } catch { }
+                }
+                return first ?? Path.Combine(Path.GetTempPath(), "ValleView");
+            }
+        }
+
+        static IEnumerable<string> DataRootCandidates()
+        {
+            string s = null;
+            try { s = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData); } catch { }
+            yield return s;
+            try { s = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.DoNotVerify); } catch { s = null; }
+            yield return s;
+            yield return Environment.GetEnvironmentVariable("APPDATA");
+            string profile = Environment.GetEnvironmentVariable("USERPROFILE");
+            yield return string.IsNullOrEmpty(profile) ? null : Path.Combine(profile, "AppData", "Roaming");
+        }
+
+        // para el registro: de dónde salen las carpetas, por si vuelve a fallar en otro equipo
+        static string DataRootReport()
+        {
+            string known = "";
+            try { known = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData); } catch { }
+            string used = DataRoot;
+            if (string.Equals(known, used, StringComparison.OrdinalIgnoreCase)) return "";
+            return " Carpeta de datos: " + used + " (Windows devolvió «" + known + "»).";
         }
 
         static string OldPath { get { return Path.Combine(Path.GetDirectoryName(FilePath), "registro.anterior.txt"); } }
@@ -35,7 +78,7 @@ namespace VisorFotos
             try { exe = Application.ExecutablePath; } catch { }
             Info("Arranca " + Installer.AppName + " " + Version + " (" + exe + ")" +
                  (args.Length > 0 ? " con «" + string.Join(" ", args) + "»" : "") +
-                 ". Windows encendido hace " + (unchecked((uint)Environment.TickCount) / 1000) + " s.");
+                 ". Windows encendido hace " + (unchecked((uint)Environment.TickCount) / 1000) + " s." + DataRootReport());
         }
 
         public static string Version

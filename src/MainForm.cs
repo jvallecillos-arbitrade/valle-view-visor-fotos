@@ -1029,6 +1029,7 @@ namespace VisorFotos
             Canvas.DrawColor = c;
             var old = colorBtn.Image; colorBtn.Image = Theme.Swatch(c, Theme.S(20)); if (old != null) old.Dispose();
             Settings.SetInt("color", c.ToArgb());
+            Settings.Save();
             if (Canvas.Tool == Tool.Pan || Canvas.Tool == Tool.Eraser) SelectTool(Tool.Pen);
             side.Invalidate(); Canvas.Invalidate();
         }
@@ -1038,6 +1039,7 @@ namespace VisorFotos
             Canvas.StrokeWidth = w;
             var old = widthBtn.Image; widthBtn.Image = WidthIcon(w); if (old != null) old.Dispose();
             Settings.SetFloat("width", w);
+            Settings.Save();
             side.Invalidate(); Canvas.Invalidate();
         }
 
@@ -1382,6 +1384,7 @@ namespace VisorFotos
             Canvas.FinishEdits();
             using (var pf = new PrintForm(Canvas.Image, Canvas.Annots, CurrentPath != null ? Path.GetFileName(CurrentPath) : "Foto"))
                 pf.ShowDialog(this);
+            Settings.Save(); // impresora, papel, margen, columnas… se guardan ya, no solo al cerrar la ventana
         }
 
         void ToggleFullscreen()
