@@ -10,8 +10,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("ValleView")]
 [assembly: AssemblyProduct("ValleView")]
 [assembly: AssemblyDescription("Ver, anotar e imprimir fotos")]
-[assembly: AssemblyVersion("1.7.2.0")]
-[assembly: AssemblyFileVersion("1.7.2.0")]
+[assembly: AssemblyVersion("1.7.3.0")]
+[assembly: AssemblyFileVersion("1.7.3.0")]
 
 namespace VisorFotos
 {
@@ -526,6 +526,23 @@ namespace VisorFotos
                     }
                 }
                 log.AppendLine("acceso controlado a carpetas en este equipo: " + SnipHost.ControlledFolderAccessOn());
+
+                // aviso casi fuera de la pantalla (como en un equipo con otra escala): debe volver a la esquina
+                using (var bmp = new Bitmap(300, 160))
+                using (var t = new SnipToast(bmp, null, true, true))
+                {
+                    var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+                    t.StartPosition = FormStartPosition.Manual;
+                    t.Location = new Point(wa.Right - 20, wa.Bottom - t.Height - 16);
+                    t.Show();
+                    Application.DoEvents();
+                    var before = t.Bounds;
+                    string moved = Native.PlaceBottomRight(t.Handle, 16);
+                    string again = Native.PlaceBottomRight(t.Handle, 16);
+                    var after = t.Bounds;
+                    log.AppendLine("aviso fuera: " + before + " -> " + after + " dentro=" + wa.Contains(after) + " | " + moved + " | segunda vez: " + (again ?? "no se mueve"));
+                    t.Close();
+                }
                 SnipHost.fallbackForTest = null;
                 Settings.Set("snip.folder", oldFolder);
                 Settings.Set("snip.save", oldSave);

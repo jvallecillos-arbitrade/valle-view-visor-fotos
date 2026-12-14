@@ -1520,11 +1520,15 @@ namespace VisorFotos
             }
         }
 
+        static bool loggedPlacement; // se apunta una vez por proceso, para saber qué pasa en ese equipo
+
         public void ShowNear(Point cursor)
         {
             var wa = Screen.FromPoint(cursor).WorkingArea;
             Location = new Point(wa.Right - Width - Theme.S(16), wa.Bottom - Height - Theme.S(16));
             Show();
+            string moved = Native.PlaceBottomRight(Handle, 16);
+            if (moved != null && !loggedPlacement) { loggedPlacement = true; Log.Info(moved); }
             timer.Start();
         }
 
@@ -1872,6 +1876,47 @@ namespace VisorFotos
         {
             if (old == IntPtr.Zero) return;
             try { SetThreadDpiAwarenessContext(old); } catch { }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MONITORINFO { public int cbSize; public RECT rcMonitor, rcWork; public int dwFlags; }
+        [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr hmon, ref MONITORINFO mi);
+        [DllImport("user32.dll")] static extern bool GetCursorPos(out Point p);
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+        // Coloca la ventana en la esquina inferior derecha del área de trabajo del monitor donde está el cursor.
+        // Todo en píxeles físicos (hilo con DPI por monitor): el proceso usa un solo DPI, el del sistema al arrancar,
+        // y si una pantalla tiene otra escala o la escala cambió después (Escritorio remoto) las coordenadas de
+        // WinForms no cuadran y el aviso quedaba casi entero fuera de la pantalla, por la derecha.
+        // Devuelve un texto para el registro si hubo que moverla, o null.
+        public static string PlaceBottomRight(IntPtr hwnd, int marginAt96)
+        {
+            IntPtr old = SetPerMonitorDpi();
+            try
+            {
+                Point c;
+                if (!GetCursorPos(out c)) return null;
+                IntPtr mon = MonitorFromPoint(c, 2);
+                var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+                if (!GetMonitorInfo(mon, ref mi)) return null;
+                RECT r;
+                if (!GetWindowRect(hwnd, out r)) return null;
+                uint dx, dy;
+                float dpi = GetDpiForMonitor(mon, 0, out dx, out dy) == 0 ? dx : 96f;
+                int m = (int)Math.Round(marginAt96 * dpi / 96f);
+                int w = r.Right - r.Left, h = r.Bottom - r.Top;
+                var wa = mi.rcWork;
+                int x = Math.Max(wa.Left, wa.Right - w - m), y = Math.Max(wa.Top, wa.Bottom - h - m);
+                if (Math.Abs(x - r.Left) <= 2 && Math.Abs(y - r.Top) <= 2) return null;
+                SetWindowPos(hwnd, new IntPtr(-1) /*TOPMOST*/, x, y, 0, 0, 0x0001 /*NOSIZE*/ | 0x0010 /*NOACTIVATE*/);
+                RECT n;
+                GetWindowRect(hwnd, out n);
+                return "Aviso recolocado (píxeles físicos): estaba en " + r.Left + "," + r.Top + " y queda en " + n.Left + "," + n.Top +
+                       " (" + w + "×" + h + "); área de trabajo " + wa.Left + "," + wa.Top + "-" + wa.Right + "," + wa.Bottom +
+                       ", DPI del monitor " + dpi + ", del sistema " + (int)Math.Round(Theme.Scale * 96) + ".";
+            }
+            catch (Exception ex) { return "No se pudo colocar el aviso: " + ex.Message; }
+            finally { RestoreDpi(old); }
         }
 
         public static float DpiAt(Point p)

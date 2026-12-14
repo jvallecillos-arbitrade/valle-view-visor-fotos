@@ -18,6 +18,9 @@ namespace VisorFotos
         }
 
         public static readonly Entry[] All = {
+            new Entry { Version = "1.7.3", Date = "14 de diciembre de 2026", Title = "El aviso del recorte, siempre a la vista", Items = new[] {
+                "En algunos equipos, sobre todo con pantallas a otra escala o por Escritorio remoto, el aviso que sale al hacer un recorte quedaba casi entero fuera de la pantalla, por la derecha. Ahora se coloca siempre en la esquina de la pantalla donde está el ratón."
+            } },
             new Entry { Version = "1.7.2", Date = "14 de diciembre de 2026", Title = "Recortes aunque Windows proteja Imágenes", Items = new[] {
                 "En los equipos con el «acceso controlado a carpetas» de Seguridad de Windows, los recortes no se podían guardar en Imágenes\\Recortes y el aviso para anotarlos quedaba tapado por el de Windows. Ahora se guardan en la carpeta Recortes de tu carpeta personal y el aviso explica por qué.",
                 "Ese aviso se queda más tiempo en pantalla, y «Abrir carpeta de recortes» abre la carpeta donde están de verdad.",
