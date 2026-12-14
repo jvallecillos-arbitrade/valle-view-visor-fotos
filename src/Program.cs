@@ -10,8 +10,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("ValleView")]
 [assembly: AssemblyProduct("ValleView")]
 [assembly: AssemblyDescription("Ver, anotar e imprimir fotos")]
-[assembly: AssemblyVersion("1.7.1.0")]
-[assembly: AssemblyFileVersion("1.7.1.0")]
+[assembly: AssemblyVersion("1.7.2.0")]
+[assembly: AssemblyFileVersion("1.7.2.0")]
 
 namespace VisorFotos
 {
@@ -497,6 +497,38 @@ namespace VisorFotos
                 log.AppendLine("a la papelera: " + gone);
                 foreach (var f in Directory.GetFiles(folder)) log.AppendLine("queda: " + Path.GetFileName(f));
                 log.AppendLine("tecla con retardo: " + SnipHost.DelayedKey(SnipKey.PrintScreen).Display());
+
+                // carpeta en la que no se puede escribir (como Imágenes con el acceso controlado a carpetas): va a la de reserva
+                string oldFolder = Settings.Get("snip.folder", ""), oldSave = Settings.Get("snip.save", "1");
+                string file = Path.Combine(dir, "no-es-carpeta");
+                File.WriteAllText(file, "x");
+                Settings.Set("snip.folder", Path.Combine(file, "Recortes"));
+                Settings.Set("snip.save", "1");
+                SnipHost.fallbackForTest = Path.Combine(dir, "reserva");
+                using (var bmp = new Bitmap(200, 120))
+                {
+                    using (var g = Graphics.FromImage(bmp)) g.Clear(Color.IndianRed);
+                    for (int i = 1; i <= 2; i++)
+                    {
+                        bool saved; string problem;
+                        var t0 = DateTime.Now;
+                        string p = SnipHost.SaveSnipFile(bmp, out saved, out problem);
+                        log.AppendLine("reserva " + i + ": guardado=" + saved + " ruta=" + p + " existe=" + (p != null && File.Exists(p)) +
+                                       " problema=" + problem + " carpeta activa=" + SnipHost.ActiveFolder + " (" + (int)(DateTime.Now - t0).TotalMilliseconds + " ms)");
+                        if (i == 1)
+                        {
+                            using (var t = new SnipToast(bmp, p, saved, true, problem))
+                                Shot(t, Path.Combine(dir, "aviso-otra-carpeta.png"));
+                            using (var t = new SnipToast(bmp, @"C:\Users\jvallecillos\Recortes\Recorte 2026-12-14 09.10.28.png", true, true,
+                                       "Seguridad de Windows no deja guardar en Imágenes\\Recortes"))
+                                Shot(t, Path.Combine(dir, "aviso-acceso-controlado.png"));
+                        }
+                    }
+                }
+                log.AppendLine("acceso controlado a carpetas en este equipo: " + SnipHost.ControlledFolderAccessOn());
+                SnipHost.fallbackForTest = null;
+                Settings.Set("snip.folder", oldFolder);
+                Settings.Set("snip.save", oldSave);
             }
             catch (Exception ex) { log.AppendLine(ex.ToString()); }
             File.WriteAllText(Path.Combine(dir, "recortes.txt"), log.ToString());

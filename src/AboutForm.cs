@@ -18,6 +18,11 @@ namespace VisorFotos
         }
 
         public static readonly Entry[] All = {
+            new Entry { Version = "1.7.2", Date = "14 de diciembre de 2026", Title = "Recortes aunque Windows proteja Imágenes", Items = new[] {
+                "En los equipos con el «acceso controlado a carpetas» de Seguridad de Windows, los recortes no se podían guardar en Imágenes\\Recortes y el aviso para anotarlos quedaba tapado por el de Windows. Ahora se guardan en la carpeta Recortes de tu carpeta personal y el aviso explica por qué.",
+                "Ese aviso se queda más tiempo en pantalla, y «Abrir carpeta de recortes» abre la carpeta donde están de verdad.",
+                "Si permites ValleView en Seguridad de Windows, al reiniciar el equipo vuelven a guardarse en la carpeta de siempre."
+            } },
             new Entry { Version = "1.7.1", Date = "4 de diciembre de 2026", Title = "Las opciones ya no se pierden", Items = new[] {
                 "Algunas opciones, como quitar la lupa de los recortes o desactivar la vista previa con Espacio, volvían a su valor anterior al hacer otro recorte o al reiniciar. Ahora se guardan bien.",
                 "La configuración ya no se puede borrar si la ventana normal y la de recortes la guardan a la vez.",

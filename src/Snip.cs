@@ -401,6 +401,53 @@ namespace VisorFotos
             }
         }
 
+        // Si Windows no deja guardar en la carpeta elegida (el «acceso controlado a carpetas» de Seguridad de Windows protege
+        // Imágenes, Documentos y Escritorio de los programas que no conoce, y el error que llega es «no se encuentra el archivo»),
+        // los recortes van a Recortes dentro de la carpeta personal, que no está protegida. La carpeta que falló no se vuelve a
+        // probar hasta que se reinicie este proceso (cada aviso de Windows sale también junto al reloj y tapa el de la app).
+        public static string FallbackFolder
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Recortes"); }
+        }
+        static string blockedFolder;
+
+        static bool IsBlocked(string folder)
+        {
+            return blockedFolder != null && string.Equals(folder.TrimEnd('\\'), blockedFolder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+        }
+
+        // donde están de verdad los recortes de ahora: la carpeta elegida o, si Windows no deja escribir en ella, la de reserva
+        public static string ActiveFolder { get { return IsBlocked(Folder) ? FallbackFolder : Folder; } }
+
+        // Imágenes\Recortes o la ruta elegida, para los avisos
+        static string FolderDisplay(string folder)
+        {
+            return string.Equals(folder.TrimEnd('\\'), DefaultFolder, StringComparison.OrdinalIgnoreCase) ? "Imágenes\\Recortes" : folder;
+        }
+
+        // el acceso controlado a carpetas de Seguridad de Windows (1 = bloquear); se lee sin permisos de administrador
+        public static bool ControlledFolderAccessOn()
+        {
+            string[] keys = {
+                @"SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\Controlled Folder Access",
+                @"SOFTWARE\Microsoft\Windows Defender\Windows Defender Exploit Guard\Controlled Folder Access" };
+            foreach (var p in keys)
+            {
+                try
+                {
+                    using (var hk = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                    using (var k = hk.OpenSubKey(p))
+                    {
+                        if (k == null) continue;
+                        var v = k.GetValue("EnableControlledFolderAccess");
+                        if (v is int) return (int)v == 1;
+                    }
+                }
+                catch { }
+            }
+            return false;
+        }
+
         // si se guarda cada recorte en la carpeta o solo se copia al portapapeles
         public static bool SaveToFolder { get { return Settings.GetBool("snip.save", true); } }
         // los recortes de más de estos días van a la papelera (0: nunca)
@@ -436,6 +483,8 @@ namespace VisorFotos
             try
             {
                 n = CleanFolder(Folder, KeepDays);
+                if (!string.Equals(Folder.TrimEnd('\\'), FallbackFolder, StringComparison.OrdinalIgnoreCase))
+                    n += CleanFolder(FallbackFolder, KeepDays);
                 if (Directory.Exists(TempFolder))
                     foreach (var f in Directory.GetFiles(TempFolder, "Recorte *.png"))
                         if (File.GetLastWriteTime(f) < DateTime.Now.AddDays(-1)) try { File.Delete(f); } catch { }
@@ -813,7 +862,8 @@ namespace VisorFotos
 
         static void OpenFolder()
         {
-            try { Directory.CreateDirectory(Folder); Process.Start("explorer.exe", "\"" + Folder + "\""); } catch { }
+            string f = ActiveFolder;
+            try { Directory.CreateDirectory(f); Process.Start("explorer.exe", "\"" + f + "\""); } catch { }
         }
 
         // ---------- cambiar la tecla ----------
@@ -919,8 +969,6 @@ namespace VisorFotos
             }
         }
 
-        public static string SaveSnip(Bitmap bmp) { return SaveSnipIn(Folder, bmp); }
-
         static string SaveSnipIn(string folder, Bitmap bmp)
         {
             Directory.CreateDirectory(folder);
@@ -943,12 +991,53 @@ namespace VisorFotos
 
         void Deliver(Bitmap bmp)
         {
+            string problem;
+            bool saved, copied = false;
+            string path = SaveSnipFile(bmp, out saved, out problem);
+            try { CopyToClipboard(bmp); copied = true; }
+            catch (Exception ex) { Log.Error("Copiar el recorte al portapapeles", ex); }
+            toast = new SnipToast(bmp, path, saved, copied, problem);
+            toast.Open += p => OpenEditor(p);
+            toast.ShowNear(Cursor.Position);
+        }
+
+        internal static string fallbackForTest; // las pruebas no escriben en la carpeta personal
+
+        // guarda el recorte donde toque; devuelve la ruta (o null). saved: si se guardó donde se pide (o no se pide guardar);
+        // problem: si hubo que usar la carpeta de reserva, el porqué
+        internal static string SaveSnipFile(Bitmap bmp, out bool saved, out string problem)
+        {
             string path = null;
-            bool saved = false, copied = false;
+            string fallback = fallbackForTest ?? FallbackFolder;
+            problem = null;
+            saved = false;
             if (SaveToFolder)
             {
-                try { path = SaveSnip(bmp); saved = true; }
-                catch (Exception ex) { Log.Error("Guardar el recorte en " + Folder, ex); }
+                string folder = Folder;
+                bool blocked = IsBlocked(folder);
+                if (!blocked)
+                {
+                    try { path = SaveSnipIn(folder, bmp); saved = true; }
+                    catch (Exception ex)
+                    {
+                        blocked = true;
+                        blockedFolder = folder;
+                        bool cfa = ControlledFolderAccessOn();
+                        Log.Error("Guardar el recorte en " + folder + (cfa ? " (el acceso controlado a carpetas de Windows está activado)" : ""), ex);
+                    }
+                }
+                if (blocked && !string.Equals(folder.TrimEnd('\\'), fallback, StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        path = SaveSnipIn(fallback, bmp);
+                        saved = true;
+                        problem = ControlledFolderAccessOn()
+                            ? "Seguridad de Windows no deja guardar en " + FolderDisplay(folder)
+                            : "No se pudo guardar en " + FolderDisplay(folder);
+                    }
+                    catch (Exception ex) { Log.Error("Guardar el recorte en " + fallback, ex); }
+                }
             }
             else saved = true; // no se pide guardarlo: no hay nada de qué avisar
             if (path == null)
@@ -957,11 +1046,7 @@ namespace VisorFotos
                 try { path = SaveSnipIn(TempFolder, bmp); }
                 catch (Exception ex2) { Log.Error("Guardar el recorte en la carpeta temporal", ex2); }
             }
-            try { CopyToClipboard(bmp); copied = true; }
-            catch (Exception ex) { Log.Error("Copiar el recorte al portapapeles", ex); }
-            toast = new SnipToast(bmp, path, saved, copied);
-            toast.Open += p => OpenEditor(p);
-            toast.ShowNear(Cursor.Position);
+            return path;
         }
 
         void OpenEditor(string path)
@@ -1345,17 +1430,19 @@ namespace VisorFotos
         readonly Bitmap full;    // copia del recorte, solo si hay que reintentar la copia al portapapeles
         readonly string path;
         readonly bool saved;
+        readonly string problem; // la carpeta elegida no se pudo usar y se guardó en la de reserva: el porqué
         bool copied, retryFailed;
         readonly System.Windows.Forms.Timer timer;
         int ticks;
         bool overClose, overRetry;
         public event Action<string> Open;
 
-        public SnipToast(Bitmap bmp, string path, bool saved, bool copied)
+        public SnipToast(Bitmap bmp, string path, bool saved, bool copied, string problem = null)
         {
             this.path = path;
             this.saved = saved;
             this.copied = copied;
+            this.problem = problem;
             if (!copied) full = new Bitmap(bmp);
             int tw = Theme.S(300), th = Theme.S(150);
             float sc = Math.Min(1f, Math.Min(tw / (float)bmp.Width, th / (float)bmp.Height));
@@ -1375,17 +1462,21 @@ namespace VisorFotos
             BackColor = Theme.Panel;
             Font = Theme.UI;
             Cursor = Cursors.Hand;
-            Size = new Size(Theme.S(copied ? 332 : 400), Theme.S(16) + Math.Max(h, Theme.S(60)) + Theme.S(64));
+            Size = new Size(Theme.S(copied && problem == null ? 332 : 400), Theme.S(16) + Math.Max(h, Theme.S(60)) + Top0 + Theme.S(64));
             Text = Title;
 
             timer = new System.Windows.Forms.Timer { Interval = 500 };
             timer.Tick += (s, e) =>
             {
                 if (Bounds.Contains(Cursor.Position)) { ticks = 0; return; }
-                // si no se copió, el aviso se queda más tiempo para dar ocasión de reintentar
-                if (++ticks >= (this.copied ? 16 : 40)) Close();
+                // si no se copió, el aviso se queda más tiempo para dar ocasión de reintentar; si hubo que guardar en
+                // otra carpeta, también (el aviso de Seguridad de Windows sale en el mismo sitio y lo tapa unos segundos)
+                if (++ticks >= (this.copied && this.problem == null ? 16 : 40)) Close();
             };
         }
+
+        // altura de más para las dos líneas que explican dónde se ha guardado
+        int Top0 { get { return problem != null && copied ? Theme.S(38) : 0; } }
 
         string Title { get { return copied ? "Recorte copiado" : "No se pudo copiar el recorte"; } }
 
@@ -1477,6 +1568,17 @@ namespace VisorFotos
             using (var b = new SolidBrush(copied ? Theme.Text : Theme.Warn)) g.DrawString(Title, Theme.UIBold, b, pad, Theme.S(12));
             using (var b = new SolidBrush(Theme.TextDim))
                 g.DrawString(Subtitle, Theme.UISmall ?? Theme.UI, b, pad, Theme.S(34));
+            if (Top0 > 0)
+            {
+                var small = Theme.UISmall ?? Theme.UI;
+                int w = Width - pad * 2;
+                using (var sf = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter })
+                using (var b = new SolidBrush(Theme.Warn))
+                    g.DrawString(problem, small, b, new RectangleF(pad, Theme.S(56), w, Theme.S(18)), sf);
+                using (var sf = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisPath })
+                using (var b = new SolidBrush(Theme.TextDim))
+                    g.DrawString("Guardado en " + Path.GetDirectoryName(path), small, b, new RectangleF(pad, Theme.S(75), w, Theme.S(18)), sf);
+            }
 
             // botón para reintentar la copia
             var rr = RetryRect;
@@ -1500,7 +1602,7 @@ namespace VisorFotos
                 g.DrawLine(p, m.X - c, m.Y + c, m.X + c, m.Y - c);
             }
 
-            int top = Theme.S(64);
+            int top = Theme.S(64) + Top0;
             var area = new Rectangle(pad, top, Width - pad * 2, Height - top - pad);
             using (var b = new SolidBrush(Theme.CanvasBg)) g.FillRectangle(b, area);
             int x = area.X + (area.Width - thumb.Width) / 2, y = area.Y + (area.Height - thumb.Height) / 2;
