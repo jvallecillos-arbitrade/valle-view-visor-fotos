@@ -996,6 +996,8 @@ namespace VisorFotos
 
         public void TestEditTab(int scroll) { sideHost.ShowTab(1); editSide.TestScroll(scroll); }
         public EditSide TestEditSide { get { return editSide; } }
+        public CropBar TestCropBar { get { return cropBar; } }
+        public bool TestSideEditing { get { return sideHost.Editing; } }
 
         void OnEditChanged()
         {

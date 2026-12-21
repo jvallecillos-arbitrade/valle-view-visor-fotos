@@ -148,7 +148,7 @@ namespace VisorFotos
                 using (var p = new Pen(Theme.Border)) g.DrawPath(p, path);
             }
             foreach (var it in items)
-                EditPaint.Button(g, it.R, it.Glyph, it.Text, true, it == hover, it == pressed, it.On != null && it.On(), it.Primary);
+                EditPaint.Button(g, it.R, it.Glyph, it.Text, true, Same(it, hover), Same(it, pressed), it.On != null && it.On(), it.Primary);
             // enderezar
             int pad = Theme.S(12);
             TextRenderer.DrawText(g, "Enderezar", Theme.UI, new Rectangle(pad, slider.Y, Theme.S(76), slider.Height), Theme.TextDim, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
@@ -159,6 +159,24 @@ namespace VisorFotos
         }
 
         Item HitAt(Point p) { foreach (var it in items) if (it.R.Contains(p)) return it; return null; }
+
+        // OnPaint vuelve a crear los botones (Layout2), así que se comparan por su sitio y no por el objeto:
+        // si no, al repintar entre pulsar y soltar, el botón soltado ya no era «el mismo» y no hacía nada
+        static bool Same(Item a, Item b) { return a != null && b != null && a.R == b.R; }
+
+        // pruebas: pulsar un botón con el ratón simulado, repintando entre pulsar y soltar como pasa de verdad
+        public bool TestClick(string text)
+        {
+            Refresh();
+            var it = items.FirstOrDefault(x => x.Text == text);
+            if (it == null) return false;
+            var p = new Point(it.R.X + it.R.Width / 2, it.R.Y + it.R.Height / 2);
+            OnMouseMove(new MouseEventArgs(MouseButtons.None, 0, p.X, p.Y, 0));
+            OnMouseDown(new MouseEventArgs(MouseButtons.Left, 1, p.X, p.Y, 0));
+            Refresh();
+            OnMouseUp(new MouseEventArgs(MouseButtons.Left, 1, p.X, p.Y, 0));
+            return true;
+        }
 
         void SlideTo(int x)
         {
@@ -188,7 +206,7 @@ namespace VisorFotos
             base.OnMouseMove(e);
             if (sliding) { SlideTo(e.X); return; }
             var h = HitAt(e.Location);
-            if (h != hover)
+            if (!Same(h, hover) && !(h == null && hover == null))
             {
                 hover = h; Invalidate();
                 tip.SetToolTip(this, h != null ? h.Tip ?? h.Text : (slider.Contains(e.Location) ? "Gira la foto unos grados para enderezar el horizonte (doble clic: 0°)" : null));
@@ -202,7 +220,7 @@ namespace VisorFotos
             if (sliding) { sliding = false; canvas.CropFineGrid = false; canvas.Invalidate(); Invalidate(); return; }
             var h = HitAt(e.Location);
             var p = pressed; pressed = null;
-            if (h != null && h == p && h.A != null) h.A();
+            if (Same(h, p) && h.A != null) h.A();
             Invalidate();
         }
 
@@ -235,7 +253,8 @@ namespace VisorFotos
             Controls.Add(Tabs); Controls.Add(annotate); Controls.Add(edit);
             Tabs.BackColor = Theme.Bg;
             Tabs.SelectedIndexChanged += (s, e) => ShowTab(Tabs.SelectedIndex);
-            ShowTab(0);
+            ShowTab(1); // la vista estudio abre en Editar
+
         }
 
         public bool Editing { get { return Tabs.SelectedIndex == 1; } }

@@ -10,8 +10,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("ValleView")]
 [assembly: AssemblyProduct("ValleView")]
 [assembly: AssemblyDescription("Ver, anotar e imprimir fotos")]
-[assembly: AssemblyVersion("1.7.3.0")]
-[assembly: AssemblyFileVersion("1.7.3.0")]
+[assembly: AssemblyVersion("1.7.4.0")]
+[assembly: AssemblyFileVersion("1.7.4.0")]
 
 namespace VisorFotos
 {
@@ -325,6 +325,7 @@ namespace VisorFotos
                         Shot(form, Path.Combine(dir, "e3b-volteada.png"));
                         c.Undo();
                         form.SetView(ViewMode.Studio);
+                        log.AppendLine("vista estudio abre en Editar: " + form.TestSideEditing);
                         form.TestEditTab(0);
                     }
                     else if (step == 6)
@@ -384,7 +385,14 @@ namespace VisorFotos
                     else if (step == 13)
                     {
                         Shot(form, Path.Combine(dir, "e11-inmersiva-recorte.png"));
-                        c.CancelCrop();
+                        // los botones de la barra de recorte, pulsados con el ratón (repintando entre pulsar y soltar)
+                        var bar = form.TestCropBar;
+                        bool hit = bar.TestClick("1:1");
+                        var cr = c.TestCropRect;
+                        log.AppendLine("barra de recorte, 1:1: pulsado " + hit + ", proporción " + (cr.Width / cr.Height).ToString("0.000"));
+                        bar.TestClick("Cancelar");
+                        log.AppendLine("barra de recorte, Cancelar: recortando " + c.CropActive);
+                        if (c.CropActive) c.CancelCrop();
                         File.WriteAllText(Path.Combine(dir, "edicion.txt"), log.ToString());
                         c.Dirty = false;
                         timer.Stop();

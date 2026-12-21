@@ -18,6 +18,10 @@ namespace VisorFotos
         }
 
         public static readonly Entry[] All = {
+            new Entry { Version = "1.7.4", Date = "21 de diciembre de 2026", Title = "Los botones del recorte vuelven a funcionar", Items = new[] {
+                "En la barra de recortar y enderezar, los botones (Libre, Original, 1:1, 4:3, 3:2, 16:9, girar la proporción, voltear, volver a toda la foto, Cancelar y Aplicar) no hacían nada al pulsarlos. Ya funcionan.",
+                "La vista estudio se abre en la pestaña Editar en lugar de Anotar."
+            } },
             new Entry { Version = "1.7.3", Date = "14 de diciembre de 2026", Title = "El aviso del recorte, siempre a la vista", Items = new[] {
                 "En algunos equipos, sobre todo con pantallas a otra escala o por Escritorio remoto, el aviso que sale al hacer un recorte quedaba casi entero fuera de la pantalla, por la derecha. Ahora se coloca siempre en la esquina de la pantalla donde está el ratón."
             } },
